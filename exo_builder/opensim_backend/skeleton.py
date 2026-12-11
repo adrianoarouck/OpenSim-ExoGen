@@ -159,11 +159,26 @@ def export_skeleton(model, source=""):
             actuators.append({"name": a.getName(), "coordinate": a.get_coordinate(),
                               "optimal_force": a.getOptimalForce(),
                               "control_range": [a.getMinControl(), a.getMaxControl()]})
+    meshes = []  # visual meshes (.vtp), for the web viewer
+    for comp in model.getComponentsList():
+        fr = osim.Frame.safeDownCast(comp)
+        if fr is None:
+            continue
+        for i in range(fr.getPropertyByName("attached_geometry").size()):
+            g = osim.Mesh.safeDownCast(fr.get_attached_geometry(i))
+            if g is None or not g.get_Appearance().get_visible():
+                continue
+            R, p = _transform_in_base(fr)
+            app = g.get_Appearance()
+            meshes.append({"body": fr.findBaseFrame().getName(), "file": g.get_mesh_file(), **_frame(R, p),
+                           "scale": to_np(g.get_scale_factors()).tolist(), "color": to_np(app.get_color()).tolist(),
+                           "opacity": app.get_opacity()})
     return {"format": FORMAT, "name": model.getName(), "source": source,
             "opensim_version": osim.__version__, "gravity": to_np(model.getGravity()).tolist(),
             "bodies": bodies, "joints": [_joint(model, j, coupled) for j in model.getJointSet()],
             "coordinates": coordinates, "coupled_coordinates": sorted(coupled),
             "contact_spheres": spheres, "floor": floor, "markers": markers, "actuators": actuators,
+            "meshes": meshes,
             "dropped": sorted({f.getConcreteClassName() for f in model.getForceSet()} -
                               {"CoordinateActuator", "SmoothSphereHalfSpaceForce"})}
 

@@ -168,6 +168,9 @@ def scale_skeleton(desc, body_factors, final_mass=None, default_scale=None):
                 a["constant"] *= k
     for mk in d["markers"]:
         mk["pos"] = (np.asarray(mk["pos"]) * sf.get(mk["body"], one)).tolist()
+    for g in d.get("meshes", []):  # visual meshes: frame offset and scale factors, as OpenSim does
+        k = sf.get(g["body"], one)
+        g["pos"], g["scale"] = (np.asarray(g["pos"]) * k).tolist(), (np.asarray(g["scale"]) * k).tolist()
     for name, k in (default_scale or {}).items():
         d["coordinates"][name]["default"] *= k
     if final_mass:

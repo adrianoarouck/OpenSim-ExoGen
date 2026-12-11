@@ -2,10 +2,13 @@
 
     python -m exo_builder.viewer --model models/subject_walk_contact.osim --config full_bilateral
 
+    python -m exo_builder.viewer --backend mujoco --config full_bilateral
+
 Backend: Python standard library HTTP server + a simulator Session
-(session.py: the interface and its JSON contract; opensim_session.py: the
-OpenSim implementation, the only one for now, chosen with ``--backend``). One
-lock around every session call, simulator APIs are not thread safe.
+(session.py: the interface and its JSON contract; opensim_session.py and
+mujoco_session.py: the implementations). The simulator is chosen once with
+``--backend`` when the viewer starts; restart it to switch. One lock around
+every session call, simulator APIs are not thread safe.
 Frontend: static/index.html with Three.js.
 """
 import argparse
@@ -18,7 +21,23 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .. import config as C
-from .session import BACKENDS, POSES, session_class
+from .session import BACKENDS, EXPORT_FORMATS, POSES, session_class
+
+# Options the MuJoCo backend does not model (mujoco_backend.emitter.check_config refuses them)
+UNSUPPORTED = {"mujoco": {"cuff_model": ("sliding", "contact"), "mode": ("plate_contact",)}}
+DEFAULT_MODEL = {"opensim": "models/subject_walk_contact.osim", "mujoco": None}
+
+
+def meta(session):
+    skip = UNSUPPORTED.get(session.backend, {})
+    enums = {"mode": C.FOOT_MODES, "model": C.COUPLING_MODELS, "cuff_model": C.CUFF_MODELS,
+             "limits": C.LIMIT_MODES, "integrator": C.MUJOCO_INTEGRATORS}
+    enums = {k: [o for o in v if o not in skip.get(k, ())] for k, v in enums.items()}
+    return {"presets": C.list_presets(), "defaults": C.DEFAULTS, "dof_defaults": C.DOF_DEFAULTS,
+            "enums": enums, "unsupported": {k: list(v) for k, v in skip.items()},
+            "docs": C.PARAM_DOCS, "model_docs": C.MODEL_DOCS, "references": C.REFERENCES, "poses": list(POSES),
+            "human_presets": C.HUMAN_SIZE_PRESETS, "model": session.human_path, "backend": session.backend,
+            "export_formats": [{"suffix": f, "label": EXPORT_FORMATS[f]} for f in session.export_formats()]}
 
 STATIC = Path(__file__).parent / "static"
 
@@ -45,7 +64,7 @@ def make_handler(session):
             try:
                 with session.lock:
                     self._send(200, fn())
-            except C.ConfigError as e:
+            except (C.ConfigError, ValueError) as e:  # bad config, or not supported by the backend
                 self._send(400, {"error": str(e)})
             except Exception as e:  # report to the page instead of killing the server
                 traceback.print_exc()
@@ -64,13 +83,7 @@ def make_handler(session):
             if url.path == "/api/scene":
                 return self._guard(session.scene)
             if url.path == "/api/meta":
-                return self._guard(lambda: {
-                    "presets": C.list_presets(), "defaults": C.DEFAULTS, "dof_defaults": C.DOF_DEFAULTS,
-                    "enums": {"mode": C.FOOT_MODES, "model": C.COUPLING_MODELS, "cuff_model": C.CUFF_MODELS,
-                              "limits": C.LIMIT_MODES},
-                    "docs": C.PARAM_DOCS, "model_docs": C.MODEL_DOCS, "references": C.REFERENCES, "poses": list(POSES),
-                    "human_presets": C.HUMAN_SIZE_PRESETS,
-                    "model": session.human_path, "backend": session.backend})
+                return self._guard(lambda: meta(session))
             if url.path == "/api/mesh":
                 name = parse_qs(url.query).get("file", [""])[0]
                 return self._guard(lambda: session.mesh(Path(name).name) or {"missing": name})
@@ -104,20 +117,23 @@ def make_handler(session):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="exo_builder web viewer")
-    p.add_argument("--model", default="models/subject_walk_contact.osim", help="human .osim")
+    p.add_argument("--model", help="human model: .osim (opensim; mujoco uses its converted skeleton in "
+                   "<dir>/mujoco/ or converts it with OpenSim) or skeleton JSON (mujoco). "
+                   "Default: the bundled Rajagopal-type model")
     p.add_argument("--config", default="full_bilateral", help="preset name or YAML")
     p.add_argument("--backend", default="opensim", choices=list(BACKENDS),
-                   help="simulator used to build and pose the model")
+                   help="simulator used to build, pose and analyse the model; chosen once at startup "
+                        "(restart the viewer to switch)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true")
     args = p.parse_args(argv)
     print("preparing model ...", flush=True)
     cls = session_class(args.backend)
     cls.configure()
-    session = cls(args.model, args.config)
+    session = cls(args.model or DEFAULT_MODEL[args.backend], args.config)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(session))
     url = f"http://127.0.0.1:{args.port}/"
-    print(f"exo viewer ready at {url}  (Ctrl+C to stop)", flush=True)
+    print(f"exo viewer ({session.backend}) ready at {url}  (Ctrl+C to stop)", flush=True)
     if not args.no_browser:
         webbrowser.open(url)
     try:

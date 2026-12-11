@@ -19,11 +19,12 @@ pose()   -> {"transforms": {path: [x, y, z, qx, qy, qz, qw]} (world, Y up),
                         "M_ml", "F_lat", "F_total"}] (see exo_builder.analysis),
              "exo_coordinates": {name: value (deg / m)}, "coordinates": [coordinate] or None}
 motion(path, step) -> {"frames": [{"t", **pose()}], "energy": [J per frame]}
-export(path)       -> {"written": path, "warnings": [...]}
+export(path)       -> {"written": path, "warnings": [...]}  (.osim or .xml: export_model)
 mesh(name)         -> {"points", "triangles"...} (see vtp.py) or None
 """
 import abc
 import importlib
+import importlib.util
 import threading
 from pathlib import Path
 
@@ -47,7 +48,8 @@ POSES = {
 }
 
 # backend name -> "module:class" (imported only when chosen)
-BACKENDS = {"opensim": "exo_builder.viewer.opensim_session:OpenSimSession"}
+BACKENDS = {"opensim": "exo_builder.viewer.opensim_session:OpenSimSession",
+            "mujoco": "exo_builder.viewer.mujoco_session:MuJoCoSession"}
 
 
 def session_class(backend):
@@ -71,6 +73,39 @@ def quat(R):
     q[j] = (R[j, i] + R[i, j]) / s
     q[k] = (R[k, i] + R[i, k]) / s
     return q
+
+
+def export_model(path, cfg, skeleton=None, osim_path=None):
+    """Write the exo of ``cfg`` to ``path``: MJCF if it ends in .xml, .osim otherwise (built on the
+    original human: ``skeleton`` description for MJCF, ``osim_path`` for .osim). Also writes the
+    resolved config next to it. Shared by both viewer backends; the simulator
+    needed for the chosen format is imported here, so a backend works without the other one."""
+    path = Path(path)
+    if path.suffix.lower() == ".xml":
+        if skeleton is None:  # convert the human .osim (as convert-human does)
+            import opensim as osim
+            from ..opensim_backend.skeleton import export_skeleton
+            skeleton = export_skeleton(osim.Model(str(osim_path)), source=Path(osim_path).name)
+        from ..mujoco_backend.builder import build_mjcf
+        b = build_mjcf(skeleton, cfg)
+        b.save(path)
+        warnings = b.info["warnings"]
+    else:
+        if osim_path is None:
+            raise RuntimeError("exporting .osim needs the human .osim (start the viewer with --model HUMAN.osim)")
+        try:
+            from ..builder import build_exo
+        except ImportError as e:
+            raise RuntimeError("exporting .osim needs OpenSim installed; export .xml instead") from e
+        model, info = build_exo(str(osim_path), cfg)
+        model.printToXML(str(path))
+        warnings = info["warnings"]
+    C.save_config(cfg, path.with_suffix(".exo.yaml"))
+    return {"written": str(path.resolve()), "warnings": warnings}
+
+
+EXPORT_FORMATS = {".osim": "OpenSim .osim", ".xml": "MuJoCo .xml"}
+NATIVE_FORMAT = {"opensim": ".osim", "mujoco": ".xml"}
 
 
 class Session(abc.ABC):
@@ -162,6 +197,19 @@ class Session(abc.ABC):
             else:
                 self.mesh_cache[name] = None
         return self.mesh_cache[name]
+
+    def osim_source(self):
+        """The human .osim the exo is built on for an .osim export (None if unknown)."""
+        return self.human_path if self.human_path.lower().endswith(".osim") else None
+
+    def export_formats(self):
+        """Suffixes the export can write here, native format first: .osim needs OpenSim and the
+        human .osim; .xml needs MuJoCo (and OpenSim to convert the human, unless it is converted)."""
+        have = {m: importlib.util.find_spec(m) is not None for m in ("opensim", "mujoco")}
+        osim = have["opensim"] and self.osim_source() is not None
+        xml = have["mujoco"] and (have["opensim"] or self.backend == "mujoco")
+        out = [f for f, ok in ((".osim", osim), (".xml", xml)) if ok]
+        return sorted(out, key=lambda f: f != NATIVE_FORMAT.get(self.backend))
 
     def save_config(self, path):
         C.save_config(self.cfg, path)

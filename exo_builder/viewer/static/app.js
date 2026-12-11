@@ -209,7 +209,7 @@ function fillExoCoords(exo) {
 }
 
 // ------------------------------------------------------------------ config form
-const ENUM_KEYS = { mode: "mode", model: "model", limits: "limits" };
+const ENUM_KEYS = { mode: "mode", model: "model", limits: "limits", integrator: "integrator" };
 let rebuildTimer = null;
 function scheduleRebuild() {
   clearTimeout(rebuildTimer);
@@ -317,9 +317,15 @@ function renderValue(obj, key, path, model) {
     const cuff = key === "model" && isCuffPath(path);
     // a new model shows other parameters: redraw the form
     const sel = input("select", v, key === "model" ? (nv) => { set(nv); renderForm(); } : set);
-    for (const o of state.meta.enums[cuff ? "cuff_model" : ENUM_KEYS[key]]) {
+    const options = state.meta.enums[cuff ? "cuff_model" : ENUM_KEYS[key]];
+    for (const o of options) {
       const opt = new Option(o, o, false, o === v);
       if (key === "model") opt.title = modelDoc(o);
+      sel.add(opt);
+    }
+    if (!options.includes(v)) {  // e.g. a preset with a model this backend does not support
+      const opt = new Option(`${v} (not supported by ${state.meta.backend})`, v, false, true);
+      opt.disabled = true;
       sel.add(opt);
     }
     const row = field(key, sel);
@@ -503,7 +509,10 @@ function renderForm() {
   form.append(renderValue(c, "sides", "sides"));
   form.append(renderSizeBox());
   updateSizeBox();
-  for (const k of ["segments", "joints", "pelvis_unit", "cuff_defaults", "appearance", "human", "overrides"]) {
+  // "mujoco": options of the MuJoCo model (used by the mujoco backend and by an MJCF export)
+  const mujoco = state.meta.backend === "mujoco" || exportSuffixes().includes(".xml");
+  for (const k of ["segments", "joints", "pelvis_unit", "cuff_defaults", "appearance", "human",
+                   ...(mujoco && c.mujoco ? ["mujoco"] : []), "overrides"]) {
     form.append(renderValue(c, k, k));
   }
   if (openPaths.size) form.querySelectorAll("details > summary").forEach((s) => {
@@ -625,9 +634,23 @@ $("save").onclick = async () => {
   try { const r = await api("/api/save", { path: $("savePath").value }); setStatus(`saved: ${r.written}`); }
   catch (e) { showError(e); }
 };
+const exportSuffixes = () => (state.meta.export_formats || []).map((f) => f.suffix);
+function setExportSuffix(suffix) {
+  const p = $("exportPath").value.trim() || "human_with_exo";
+  $("exportPath").value = p.replace(/(\.osim|\.xml)?$/i, suffix);
+}
+$("exportFormat").onchange = () => setExportSuffix($("exportFormat").value);
+$("exportPath").onchange = () => {  // a typed .osim / .xml picks the format
+  const m = /\.(osim|xml)$/i.exec($("exportPath").value);
+  if (m && exportSuffixes().includes(`.${m[1].toLowerCase()}`)) $("exportFormat").value = `.${m[1].toLowerCase()}`;
+};
 $("export").onclick = async () => {
   setStatus("exporting…");
-  try { const r = await api("/api/export", { path: $("exportPath").value }); setStatus(`exported: ${r.written}`); }
+  setExportSuffix($("exportFormat").value);
+  try {
+    const r = await api("/api/export", { path: $("exportPath").value });
+    setStatus(`exported: ${r.written}` + (r.warnings && r.warnings.length ? ` (${r.warnings.length} warnings)` : ""));
+  }
   catch (e) { showError(e); setStatus("error"); }
 };
 document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
@@ -643,6 +666,11 @@ document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
     state.meta = await api("/api/meta");
     for (const p of state.meta.presets) $("preset").add(new Option(p, p));
     for (const p of state.meta.poses) $("namedPose").add(new Option(POSE_LABELS[p] || p, p));
+    $("backend").textContent = state.meta.backend;
+    document.title = `Exo Builder Viewer (${state.meta.backend})`;
+    for (const f of state.meta.export_formats || []) $("exportFormat").add(new Option(f.label, f.suffix));
+    if (!exportSuffixes().length) { $("export").disabled = true; $("exportFormat").disabled = true; }
+    else setExportSuffix(exportSuffixes()[0]);
     const scene = await api("/api/scene");
     state.config = scene.config;
     $("preset").value = state.config.name;

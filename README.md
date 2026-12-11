@@ -47,9 +47,9 @@ ground frame and body frames, in SI units. `opensim_backend/` holds everything
 that talks to OpenSim; the old module paths (`exo_builder.analysis`,
 `exo_builder.kinematics`, `exo_builder.human`, ...) still work. The viewer talks to
 a `Session` interface (`viewer/session.py`, with the JSON contract of the page);
-`viewer/opensim_session.py` implements it and `--backend` chooses it (OpenSim only for
-now). `import exo_builder` works without OpenSim (then only the MuJoCo backend is
-available).
+`viewer/opensim_session.py` and `viewer/mujoco_session.py` implement it and
+`--backend` chooses one at startup. `import exo_builder` works without OpenSim (then
+only the MuJoCo backend is available).
 
 ## Installation
 
@@ -170,10 +170,12 @@ path or a dict. The other building blocks are
 
 ```bash
 python -m exo_builder.viewer --model models/subject_walk_contact.osim --config full_bilateral
+python -m exo_builder.viewer --backend mujoco --config full_bilateral   # same page, MuJoCo model
 ```
 
-Opens `http://127.0.0.1:8765/` in the browser. Options: `--port`, `--no-browser`. See
-[Viewer](#viewer-1).
+Opens `http://127.0.0.1:8765/` in the browser. Options: `--backend opensim|mujoco`
+(chosen at startup; restart the viewer to switch), `--model`, `--port`,
+`--no-browser`. See [Viewer](#viewer-1).
 
 ### Moco example
 
@@ -396,7 +398,7 @@ modified model.
 ## Viewer
 
 `python -m exo_builder.viewer --model models/subject_walk_contact.osim --config full_bilateral`
-(`--backend opensim` is the default and, for now, the only simulator) opens `http://127.0.0.1:8765/`: 3D on the left; on the right, the **Exo** tab (a
+opens `http://127.0.0.1:8765/`: 3D on the left; on the right, the **Exo** tab (a
 form generated from the config: any new YAML key shows up by itself; the model
 rebuilds on every edit), **Pose** (sliders for the human coordinates, exo fitted
 automatically), **Motion** (loads a `.mot`, fits and animates it, with a plot per
@@ -409,9 +411,32 @@ parameters of the model selected for it (e.g. `stiffness_cubic` with `nonlinear`
 `ring`, `sliding`; the pads with `contact`). Force arrows have their tip at the cuff centre
 (where the force acts), are drawn on top of the meshes and labelled in N; you can
 show the resultant or the components in the cuff axes, and switch between the
-force on the human and the reaction on the exo. It saves YAML and exports `.osim`
-(built on the original model, with muscles). Three.js is loaded from jsdelivr (the
-browser needs internet access).
+force on the human and the reaction on the exo. It saves YAML and exports the model
+(next to it, the resolved config as `.exo.yaml`). Three.js is loaded from jsdelivr
+(the browser needs internet access).
+
+**Simulator (`--backend`).** The viewer builds, poses and analyses the model with one
+simulator, chosen when it starts; to switch, stop it and start it again with the
+other `--backend`. The page is the same for both.
+
+* `opensim` (default): builds on a muscle-free copy of the `--model` `.osim`.
+* `mujoco`: builds the MJCF on the converted human (`--model` may be a skeleton JSON,
+  or an `.osim` that has a converted copy in `<its folder>/mujoco/`, or any `.osim` when
+  OpenSim is installed to convert it; default: the bundled model). Needs `mujoco`,
+  not OpenSim. Poses, autofit, feet on the floor, forces and motions give the same
+  numbers as OpenSim (named poses within 0.05 N; motions converge to the OpenSim
+  loads as the step gets smaller, as both use finite-difference speeds for the
+  damping). The Exo tab only offers what the MuJoCo backend models (no `sliding` /
+  `contact` cuffs, no `plate_contact` foot); a preset that uses them is reported and
+  not built.
+
+**Export.** A format menu next to Export: OpenSim `.osim` (built on the original model,
+with muscles; needs OpenSim) or MuJoCo `.xml` (MJCF; needs `mujoco`, and OpenSim too
+when the viewer runs on OpenSim, to convert the human). Both backends write the same
+file for the same config. The `mujoco` section of the Exo tab holds the MuJoCo
+settings (`timestep`, `integrator`, `bushing_body_mass`, `bushing_armature`,
+`weld_solref`, `weld_solimp`, see [MuJoCo backend](#mujoco-backend)); it is shown when
+an MJCF can be exported.
 
 ## MuJoCo backend
 
@@ -439,8 +464,9 @@ loads = analysis.coupling_loads(b.model, data)       # same keys/frames as the O
 
 **Human.** `convert-human` reads the `.osim` once (OpenSim needed only for this step)
 and writes `models/mujoco/subject_walk_contact.skeleton.json`: bodies (mass, centre of
-mass, inertia), joints, coordinates, contact spheres, floor, markers and coordinate
-actuators. Muscles are dropped (see below). `human.size` is applied in MuJoCo with
+mass, inertia), joints, coordinates, contact spheres, floor, markers, coordinate
+actuators and the visual meshes (`.vtp` files and their frames, drawn by the viewer;
+the MJCF itself shows simple bone capsules). Muscles are dropped (see below). `human.size` is applied in MuJoCo with
 OpenSim's `Model.scale` rules (same factors, inertia scaling and mass
 distribution), so a scaled MuJoCo human matches the scaled OpenSim one. Bodies keep
 their OpenSim names and frames; each OpenSim joint is a site with the same name
@@ -507,7 +533,8 @@ responses (misalignment, nonlinear cuff, foot modes) and a dynamic test: with th
 human locked, the hanging exo settles and the total coupling force equals the exo
 weight (±3%). `test_ir.py` runs the layout in a process where OpenSim cannot be
 imported and checks the IR and its OpenSim emission; `test_viewer_session.py`
-exercises the viewer session without a browser. `test_mujoco.py` checks the MuJoCo
+exercises both viewer sessions without a browser (the MuJoCo one against the OpenSim
+one: scene, named poses, motion loads, exports). `test_mujoco.py` checks the MuJoCo
 backend against OpenSim (see [MuJoCo backend](#mujoco-backend)).
 
 ## Environment issues

@@ -47,9 +47,9 @@ frames dos corpos do modelo humano, em unidades SI. `opensim_backend/` concentra
 tudo o que fala com o OpenSim; os caminhos antigos (`exo_builder.analysis`,
 `exo_builder.kinematics`, `exo_builder.human`, ...) continuam funcionando. O
 visualizador usa uma interface `Session` (`viewer/session.py`, com o contrato JSON
-da página); `viewer/opensim_session.py` a implementa e `--backend` a escolhe (por
-enquanto só OpenSim). `import exo_builder` funciona sem o OpenSim (aí só o backend
-MuJoCo fica disponível).
+da página); `viewer/opensim_session.py` e `viewer/mujoco_session.py` a implementam e
+`--backend` escolhe uma ao iniciar. `import exo_builder` funciona sem o OpenSim (aí
+só o backend MuJoCo fica disponível).
 
 ## Instalação
 
@@ -169,10 +169,12 @@ caminho de YAML ou um dict. As outras peças são
 
 ```bash
 python -m exo_builder.viewer --model models/subject_walk_contact.osim --config full_bilateral
+python -m exo_builder.viewer --backend mujoco --config full_bilateral   # mesma página, modelo MuJoCo
 ```
 
-Abre `http://127.0.0.1:8765/` no navegador. Opções: `--port`, `--no-browser`. Ver
-[Visualizador](#visualizador-1).
+Abre `http://127.0.0.1:8765/` no navegador. Opções: `--backend opensim|mujoco`
+(escolhido ao iniciar; para trocar, reinicie o visualizador), `--model`, `--port`,
+`--no-browser`. Ver [Visualizador](#visualizador-1).
 
 ### Exemplo Moco
 
@@ -381,7 +383,7 @@ usa o processor original, descartando o modelo modificado.
 ## Visualizador
 
 `python -m exo_builder.viewer --model models/subject_walk_contact.osim --config full_bilateral`
-(`--backend opensim` é o padrão e, por enquanto, o único simulador) abre `http://127.0.0.1:8765/`: 3D à esquerda; à direita, abas **Exo** (formulário
+abre `http://127.0.0.1:8765/`: 3D à esquerda; à direita, abas **Exo** (formulário
 gerado da config: qualquer chave nova do YAML aparece sozinha; reconstrói ao editar),
 **Pose** (sliders das coordenadas humanas, exo ajustado automaticamente),
 **Movimento** (carrega um `.mot`, ajusta e anima, com gráfico por acoplamento) e
@@ -393,8 +395,33 @@ massa (com presets 5% / 50% / 95%), e cada acoplamento só mostra os parâmetros
 modelo selecionado (ex.: `stiffness_cubic` com `nonlinear`, `ring`, `sliding`; os
 pads com `contact`). As setas de força têm a ponta no centro do cuff (onde a força age),
 aparecem por cima da malha, com o valor em N; dá para ver a resultante ou as
-componentes nos eixos do cuff, e alternar entre a força no humano e a reação no exo. Salva YAML e exporta `.osim` (construído no modelo original,
-com músculos). Three.js vem do jsdelivr (precisa de internet no navegador).
+componentes nos eixos do cuff, e alternar entre a força no humano e a reação no exo.
+Salva YAML e exporta o modelo (ao lado, a config resolvida como `.exo.yaml`).
+Three.js vem do jsdelivr (precisa de internet no navegador).
+
+**Simulador (`--backend`).** O visualizador constrói, posiciona e analisa o modelo com
+um simulador, escolhido ao iniciar; para trocar, pare e inicie de novo com o outro
+`--backend`. A página é a mesma nos dois.
+
+* `opensim` (padrão): constrói numa cópia sem músculos do `.osim` de `--model`.
+* `mujoco`: constrói o MJCF no humano convertido (`--model` pode ser um JSON de
+  esqueleto, um `.osim` com cópia convertida em `<pasta dele>/mujoco/`, ou qualquer
+  `.osim` se o OpenSim estiver instalado para convertê-lo; padrão: o modelo do
+  repositório). Precisa do `mujoco`, não do OpenSim. Poses, autofit, pés no chão,
+  forças e movimentos dão os mesmos números do OpenSim (poses prontas dentro de
+  0,05 N; nos movimentos as cargas convergem para as do OpenSim conforme o passo
+  diminui, pois os dois usam velocidades por diferenças finitas para o
+  amortecimento). A aba Exo só oferece o que o backend MuJoCo modela (sem cuffs
+  `sliding` / `contact`, sem pé `plate_contact`); um preset que os use é avisado e
+  não é construído.
+
+**Exportar.** Um menu de formato ao lado de Export: OpenSim `.osim` (construído no
+modelo original, com músculos; precisa do OpenSim) ou MuJoCo `.xml` (MJCF; precisa do
+`mujoco`, e também do OpenSim quando o visualizador roda no OpenSim, para converter o
+humano). Os dois backends escrevem o mesmo arquivo para a mesma config. A seção
+`mujoco` da aba Exo tem as configurações do MuJoCo (`timestep`, `integrator`,
+`bushing_body_mass`, `bushing_armature`, `weld_solref`, `weld_solimp`, ver
+[Backend MuJoCo](#backend-mujoco)); ela aparece quando dá para exportar MJCF.
 
 ## Backend MuJoCo
 
@@ -422,8 +449,9 @@ loads = analysis.coupling_loads(b.model, data)       # mesmas chaves/frames da a
 
 **Humano.** `convert-human` lê o `.osim` uma vez (o OpenSim só é preciso nesse passo)
 e grava `models/mujoco/subject_walk_contact.skeleton.json`: corpos (massa, centro de
-massa, inércia), juntas, coordenadas, esferas de contato, chão, marcadores e
-atuadores de coordenada. Os músculos ficam de fora (ver abaixo). O `human.size` é
+massa, inércia), juntas, coordenadas, esferas de contato, chão, marcadores,
+atuadores de coordenada e as malhas visuais (arquivos `.vtp` e seus frames, desenhados
+pelo visualizador; o MJCF em si mostra cápsulas simples nos ossos). Os músculos ficam de fora (ver abaixo). O `human.size` é
 aplicado no MuJoCo com as regras do `Model.scale` do OpenSim (mesmos fatores, escala
 de inércia e distribuição de massa), então o humano escalado no MuJoCo bate com o
 escalado no OpenSim. Os corpos mantêm nomes e frames do OpenSim; cada junta do
@@ -492,7 +520,8 @@ respostas físicas (desalinhamento, cuff não-linear, modos do pé) e um teste
 dinâmico: com o humano travado, o exo pendurado assenta e a força total nos
 acoplamentos iguala o peso do exo (±3%). `test_ir.py` roda o layout num processo
 em que o OpenSim não pode ser importado e verifica a IR e sua emissão no OpenSim;
-`test_viewer_session.py` exercita a sessão do visualizador sem navegador.
+`test_viewer_session.py` exercita as duas sessões do visualizador sem navegador (a
+MuJoCo contra a OpenSim: cena, poses prontas, cargas em movimento, exportação).
 `test_mujoco.py` confere o backend MuJoCo contra o OpenSim (ver
 [Backend MuJoCo](#backend-mujoco)).
 

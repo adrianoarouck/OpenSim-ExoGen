@@ -232,6 +232,35 @@ class ExoFitter:
 
 
 # ------------------------------------------------------------- motions
+def finite_difference_qvel(model, Q, t, parts=None, eps=1e-6):
+    """Speeds of a posed sequence (rows of ``Q`` at times ``t``), like OpenSim's iterate_states:
+    central differences of the human and exo joints, then the bushing joints get the rate of
+    their deflection at that state (not a difference of deflections, which is less accurate
+    for coarse steps). Returns an array (len(Q), nv)."""
+    parts = couplings(model) if parts is None else parts
+    links = [c["dofs"] for c in parts.values() if c["frame2"] is not None]
+    links = np.concatenate(links) if links else np.zeros(0, int)
+    data = mujoco.MjData(model)
+    out = np.zeros((len(Q), model.nv))
+    for k in range(len(Q)):
+        a, b = max(k - 1, 0), min(k + 1, len(Q) - 1)
+        if b == a:
+            continue
+        v = out[k]
+        mujoco.mj_differentiatePos(model, v, t[b] - t[a], Q[a], Q[b])
+        v[links] = 0
+        q = []
+        for sign in (1, -1):  # deflection rate along v
+            data.qpos[:] = Q[k]
+            mujoco.mj_integratePos(model, data.qpos, v, sign * eps)
+            set_bushing_q(model, data, parts)
+            q.append(data.qpos.copy())
+        rate = np.zeros(model.nv)
+        mujoco.mj_differentiatePos(model, rate, 2 * eps, q[1], q[0])
+        v[links] = rate[links]
+    return out
+
+
 def read_motion(path):
     """(time, {column: values}) of an OpenSim .mot/.sto file; angles of rotational columns are
     returned in degrees if the file says inDegrees=yes (convert with the model, see loads_over_motion)."""

@@ -1,7 +1,7 @@
 """OpenSim implementation of the viewer :class:`~exo_builder.viewer.session.Session`.
 
 The viewer builds on a muscle-free copy of the human model (faster);
-"Export .osim" builds on the original model.
+"Export" builds on the original model (.osim, or .xml after converting it to MuJoCo).
 """
 import tempfile
 from pathlib import Path
@@ -14,7 +14,7 @@ from ..builder import build_exo
 from ..opensim_backend.analysis import coupling_loads, iterate_states, read_coordinates
 from ..opensim_backend.geometry import rot_to_np, to_np
 from ..opensim_backend.kinematics import ExoFitter, exo_coordinates, fit_exo_to_motion
-from .session import Session, quat
+from .session import Session, export_model, quat
 
 GEOMS = {
     "Mesh": lambda g: {"type": "mesh", "file": osim.Mesh.safeDownCast(g).get_mesh_file()},
@@ -176,7 +176,5 @@ class OpenSimSession(Session):
         return {"frames": frames, "energy": energy.tolist()}
 
     def export(self, path):
-        model, info = build_exo(self.human_path, self.cfg)
-        model.printToXML(str(path))
-        C.save_config(self.cfg, Path(path).with_suffix(".exo.yaml"))
-        return {"written": str(Path(path).resolve()), "warnings": info["warnings"]}
+        """.osim on the original (full) human, or .xml (MJCF) on that human converted to MuJoCo."""
+        return export_model(path, self.cfg, osim_path=self.human_path)

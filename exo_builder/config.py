@@ -281,7 +281,7 @@ PARAM_DOCS = {
     "integrator": ("", "MuJoCo integrator: implicitfast (recommended: damping is integrated implicitly), implicit, euler or rk4."),
     "bushing_body_mass": ("kg", "Mass of each coupling's link body (it carries the 6 spring joints and is welded to the exo). It is taken out of the exo part it is welded to (at most 1/4 of it), so the exo mass does not change; too small makes the stiff springs unstable."),
     "bushing_armature": ("kg·m²", "Rotational armature of the 3 hinge joints of each coupling link body (not of ring bodies). Keeps stiff, damped straps stable at the default time step; it only adds inertia to the link body's tilting, statics are unchanged."),
-    "weld_solref": ("[s, -]", "MuJoCo solref of the welds (coupling link <-> exo, weld belt/foot): [time constant, damping ratio]. The time constant must be >= 2 x timestep; smaller = stiffer weld."),
+    "weld_solref": ("s, -", "MuJoCo solref of the welds (coupling link <-> exo, weld belt/foot): [time constant, damping ratio]. The time constant must be >= 2 x timestep; smaller = stiffer weld."),
     "weld_solimp": ("", "MuJoCo solimp of the welds [dmin, dmax, width]. Close to 1 = nearly rigid (the default keeps weld errors in the micrometre range)."),
 }
 
