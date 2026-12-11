@@ -142,7 +142,7 @@ python -m exo_builder forces subject_hip_exo.osim walking1_exo.mot -o walking1_c
 | `fit MODELO.osim MOVIMENTO.mot -o SAIDA.mot` | coordenadas do exo para um movimento humano (resultado de IK), ver [Cinemática do exo](#cinemática-do-exo-a-partir-do-humano) | `--step N` usa um quadro a cada N |
 | `forces MODELO.osim MOVIMENTO.mot -o SAIDA.sto` | cargas nos cuffs/cinto/amarração ao longo de um movimento com coordenadas do humano **e** do exo (ex.: saída do `fit`) | `--plot ARQ.png`, `--no-speeds` ignora o amortecimento |
 | `build CONFIG --backend mujoco -o SAIDA.xml` | o mesmo exo no humano MuJoCo, em MJCF | `--model ESQUELETO.json` (padrão: o modelo convertido que vem no repositório), `--name`, `--info` |
-| `forces MODELO.xml MOVIMENTO.mot -o SAIDA.sto` | MuJoCo: ajusta o exo a cada quadro de um movimento **do humano** e calcula as cargas | `--step N`, `--plot` |
+| `forces MODELO.xml MOVIMENTO.mot -o SAIDA.sto` | MuJoCo: ajusta o exo a cada quadro de um movimento **do humano** e calcula as cargas. Só a parte elástica (ajuste estático, sem amortecimento): compare com o `forces --no-speeds` do OpenSim | `--step N`, `--plot` |
 | `convert-human HUMANO.osim -o SAIDA.skeleton.json` | conversão única de um `.osim` humano para o backend MuJoCo (precisa do OpenSim; também grava um `.xml` só do humano) | |
 
 Fluxo típico: copie um preset (ou
@@ -466,7 +466,9 @@ rígidos: erros de micrômetros).
   sentado, agachado, meio agachamento, subir degrau) batem com o OpenSim nos presets
   5/50/95% e nos modelos linear, nonlinear e ring, com a mesma pose do exo e com o
   ajuste de cada simulador (dentro de 1% ou 0,5 N);
-* as cargas ao longo do `walking1.mot` batem com o fluxo `fit` + `forces` do OpenSim;
+* as cargas ao longo do `walking1.mot` batem com o fluxo `fit` + `forces --no-speeds` do
+  OpenSim (o `forces` do MuJoCo é só elástico; o do OpenSim soma o amortecimento por
+  padrão, por exemplo pico de F_ml na coxa de 34 N elástico contra 56 N com amortecimento);
 * o próprio MJCF: com o humano travado, o exo pendurado assenta com os acoplamentos
   carregando o seu peso (±1%) e welds dentro de 0,1 mm; um assentamento dinâmico
   termina no ajuste estático (±2%).

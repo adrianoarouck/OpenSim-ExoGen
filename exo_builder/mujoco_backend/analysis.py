@@ -247,7 +247,8 @@ def read_motion(path):
 
 def loads_over_motion(model, path, step=1, fit=True):
     """Fit the exo to every ``step``-th frame of a human motion and return (time, {coupling:
-    {key: array}}), like opensim_backend.analysis.coupling_loads_over_motion."""
+    {key: array}}), like opensim_backend.analysis.coupling_loads_over_motion with speeds=False:
+    elastic loads of the static fit only (velocities are zero, so no damping)."""
     time, table, degrees = read_motion(path)
     data = mujoco.MjData(model)
     fitter = ExoFitter(model) if fit else None

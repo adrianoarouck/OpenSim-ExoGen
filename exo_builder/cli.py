@@ -131,7 +131,8 @@ def main(argv=None):
     fo = sub.add_parser("forces", help="cuff/belt/binding loads along a motion")
     fo.add_argument("model", help=".osim or MuJoCo .xml with exo")
     fo.add_argument("motion", help=".osim: .mot/.sto with human AND exo coordinates (e.g. from 'fit'); "
-                                   ".xml: human motion, the exo is fitted to each frame")
+                                   ".xml: human motion, the exo is fitted to each frame (elastic loads only, "
+                                   "no damping: compare with the .osim run with --no-speeds)")
     fo.add_argument("-o", "--out", required=True, help="output .sto")
     fo.add_argument("--plot", help="also save a PNG plot")
     fo.add_argument("--no-speeds", action="store_true", help="ignore damping (no finite-difference speeds)")

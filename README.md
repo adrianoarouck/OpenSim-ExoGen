@@ -142,7 +142,7 @@ python -m exo_builder forces subject_hip_exo.osim walking1_exo.mot -o walking1_c
 | `fit MODEL.osim MOTION.mot -o OUT.mot` | exo coordinates for a human motion (IK result), see [Exo kinematics](#exo-kinematics-from-human-kinematics) | `--step N` use every N-th frame |
 | `forces MODEL.osim MOTION.mot -o OUT.sto` | cuff/belt/binding loads along a motion that has human **and** exo coordinates (e.g. from `fit`) | `--plot FILE.png`, `--no-speeds` ignore damping |
 | `build CONFIG --backend mujoco -o OUT.xml` | the same exo on the MuJoCo human, as MJCF | `--model SKELETON.json` (default: the bundled converted model), `--name`, `--info` |
-| `forces MODEL.xml MOTION.mot -o OUT.sto` | MuJoCo: fits the exo to each frame of a **human** motion, then the loads | `--step N`, `--plot` |
+| `forces MODEL.xml MOTION.mot -o OUT.sto` | MuJoCo: fits the exo to each frame of a **human** motion, then the loads. Elastic only (static fit, no damping): compare with the OpenSim `forces --no-speeds` | `--step N`, `--plot` |
 | `convert-human HUMAN.osim -o OUT.skeleton.json` | one-time conversion of a human `.osim` for the MuJoCo backend (needs OpenSim; also writes a human-only `.xml`) | |
 
 A typical workflow: copy a preset (or
@@ -481,7 +481,9 @@ stable), `weld_solref` / `weld_solimp` (nearly rigid welds: errors of micrometre
   squat, half squat, step up) match OpenSim for the 5/50/95% presets and the
   linear, nonlinear and ring models, with the same exo pose and with each
   simulator's own fit (within 1% or 0.5 N);
-* loads along `walking1.mot` match the OpenSim `fit` + `forces` pipeline;
+* loads along `walking1.mot` match the OpenSim `fit` + `forces --no-speeds` pipeline
+  (the MuJoCo `forces` is elastic only; the OpenSim one adds damping by default, e.g.
+  thigh cuff F_ml peak 34 N elastic vs 56 N with damping);
 * the MJCF itself: with the human locked, the hanging exo settles with the
   couplings carrying its weight (±1%) and welds within 0.1 mm; a dynamic settle
   ends at the static fit (±2%).

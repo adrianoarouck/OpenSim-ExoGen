@@ -277,7 +277,7 @@ PARAM_DOCS = {
     "height": ("m", "Stature. The model's own stature is estimated from its hip height (hip = 0.530 × stature)."),
     "hip_width": ("m", "Hip width across the buttocks; scales the girth (X and Z) of every body."),
     "mujoco": ("", "MuJoCo backend only: simulation options and how couplings are built in MJCF (ignored by OpenSim)."),
-    "timestep": ("s", "MuJoCo integration step. Stiff couplings on light exo parts need small steps: 0.5 ms is stable for the presets (1 ms is not: a thin exo bar spinning about its own axis on the cuff springs)."),
+    "timestep": ("s", "MuJoCo integration step. Stiff couplings on light exo parts need small steps: 0.5 ms (default) and 1 ms are stable for the presets; 2 ms diverges."),
     "integrator": ("", "MuJoCo integrator: implicitfast (recommended: damping is integrated implicitly), implicit, euler or rk4."),
     "bushing_body_mass": ("kg", "Mass of each coupling's link body (it carries the 6 spring joints and is welded to the exo). It is taken out of the exo part it is welded to (at most 1/4 of it), so the exo mass does not change; too small makes the stiff springs unstable."),
     "bushing_armature": ("kg·m²", "Rotational armature of the 3 hinge joints of each coupling link body (not of ring bodies). Keeps stiff, damped straps stable at the default time step; it only adds inertia to the link body's tilting, statics are unchanged."),
