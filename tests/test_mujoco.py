@@ -306,12 +306,30 @@ def test_walking_loads_match_opensim(model_path, motion_path, tmp_path):
     fit_exo_to_motion(om, motion_path, str(out), step=20)
     t_o, ref = coupling_loads_over_motion(om, str(out), speeds=False)
     m = build_mjcf(None, "full_bilateral").model
-    t_m, got = MA.loads_over_motion(m, motion_path, step=20)
+    t_m, got = MA.loads_over_motion(m, motion_path, step=20, speeds=False)
     assert np.allclose(t_o, t_m)
     for c in ref:
         for k in KEYS[:3]:
             scale = max(np.abs(ref[c][k]).max(), 1.0)
             assert np.abs(got[c][k] - ref[c][k]).max() < max(0.5, 0.01 * scale), (c, k)
+
+
+def test_walking_loads_with_damping_match_opensim(model_path, motion_path, tmp_path):
+    """Default forces (elastic + damping, finite-difference speeds) at full frame rate."""
+    from exo_builder.opensim_backend.analysis import coupling_loads_over_motion
+    from exo_builder.opensim_backend.kinematics import fit_exo_to_motion
+    om = ExoBuilder(model_path, "full_bilateral").build()
+    om.initSystem()
+    out = tmp_path / "exo.mot"
+    fit_exo_to_motion(om, motion_path, str(out), step=1)
+    t_o, ref = coupling_loads_over_motion(om, str(out))
+    _, elastic = coupling_loads_over_motion(om, str(out), speeds=False)
+    t_m, got = MA.loads_over_motion(build_mjcf(None, "full_bilateral").model, motion_path)
+    assert np.allclose(t_o, t_m)
+    peak = max(np.abs(ref[c][k]).max() for c in ref for k in KEYS)
+    damping = max(np.abs(ref[c][k] - elastic[c][k]).max() for c in ref for k in KEYS)
+    err = max(np.abs(got[c][k] - ref[c][k]).max() for c in ref for k in KEYS)
+    assert damping > 10 and err < 0.03 * peak, (damping, err, peak)
 
 
 def test_cli_mujoco(tmp_path, motion_path):
@@ -329,3 +347,21 @@ def test_cli_mujoco(tmp_path, motion_path):
     header = (tmp_path / "loads.sto").read_text().splitlines()
     columns = header[header.index("endheader") + 1].split("\t")
     assert columns[0] == "time" and "shank_cuff_r/F_ap" in columns and len(header) > header.index("endheader") + 2
+
+
+def test_foot_contacts_are_declared():
+    """Foot spheres and floor take mujoco.foot_contact_* and OpenSim's static friction; only they collide."""
+    cfg = C.load_config("hip_bilateral")
+    cfg["mujoco"].update(foot_contact_solref=[0.05, 0.8], foot_contact_solimp=[0.8, 0.9, 0.004])
+    m = build_mjcf(None, cfg).model
+    desc = load_skeleton(DEFAULT_SKELETON)
+    names = {s["name"] for s in desc["contact_spheres"]} | {desc["floor"]["name"]}
+    colliding = {m.geom(i).name for i in range(m.ngeom) if m.geom_contype[i] or m.geom_conaffinity[i]}
+    assert colliding == names
+    for n in names:
+        g = m.geom(n)
+        assert np.allclose(g.solref, [0.05, 0.8]) and np.allclose(g.solimp[:3], [0.8, 0.9, 0.004])
+        assert g.friction[0] == pytest.approx(0.8)
+    cfg["mujoco"]["foot_contact_solref"] = [0.0001, 1.0]
+    with pytest.raises(C.ConfigError, match="foot_contact_solref"):
+        C.load_config(cfg)

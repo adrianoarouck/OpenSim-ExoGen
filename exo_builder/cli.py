@@ -83,7 +83,8 @@ def _forces(args):
     if args.model.lower().endswith(".xml"):  # MuJoCo: fit the exo to each frame, then the loads
         from .mujoco_backend.analysis import loads_over_motion
         from .mujoco_backend.builder import load_model
-        time, loads = loads_over_motion(load_model(args.model), args.motion, step=args.step)
+        time, loads = loads_over_motion(load_model(args.model), args.motion, step=args.step,
+                                        speeds=not args.no_speeds)
         write_sto(time, loads, args.out)
     else:
         import opensim as osim
@@ -131,12 +132,13 @@ def main(argv=None):
     fo = sub.add_parser("forces", help="cuff/belt/binding loads along a motion")
     fo.add_argument("model", help=".osim or MuJoCo .xml with exo")
     fo.add_argument("motion", help=".osim: .mot/.sto with human AND exo coordinates (e.g. from 'fit'); "
-                                   ".xml: human motion, the exo is fitted to each frame (elastic loads only, "
-                                   "no damping: compare with the .osim run with --no-speeds)")
+                                   ".xml: human motion, the exo is fitted to each frame (damping from "
+                                   "finite-difference speeds of the used frames, as for .osim)")
     fo.add_argument("-o", "--out", required=True, help="output .sto")
     fo.add_argument("--plot", help="also save a PNG plot")
-    fo.add_argument("--no-speeds", action="store_true", help="ignore damping (no finite-difference speeds)")
-    fo.add_argument("--step", type=int, default=1, help="MuJoCo: use every N-th frame")
+    fo.add_argument("--no-speeds", action="store_true", help="ignore damping (no finite-difference speeds): elastic loads only")
+    fo.add_argument("--step", type=int, default=1, help="MuJoCo: use every N-th frame (the damping speeds are taken over these "
+                                                              "frames: 1 matches OpenSim best)")
 
     args = p.parse_args(argv)
     if args.cmd == "presets":

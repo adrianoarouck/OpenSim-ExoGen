@@ -142,7 +142,7 @@ python -m exo_builder forces subject_hip_exo.osim walking1_exo.mot -o walking1_c
 | `fit MODEL.osim MOTION.mot -o OUT.mot` | exo coordinates for a human motion (IK result), see [Exo kinematics](#exo-kinematics-from-human-kinematics) | `--step N` use every N-th frame |
 | `forces MODEL.osim MOTION.mot -o OUT.sto` | cuff/belt/binding loads along a motion that has human **and** exo coordinates (e.g. from `fit`) | `--plot FILE.png`, `--no-speeds` ignore damping |
 | `build CONFIG --backend mujoco -o OUT.xml` | the same exo on the MuJoCo human, as MJCF | `--model SKELETON.json` (default: the bundled converted model), `--name`, `--info` |
-| `forces MODEL.xml MOTION.mot -o OUT.sto` | MuJoCo: fits the exo to each frame of a **human** motion, then the loads. Elastic only (static fit, no damping): compare with the OpenSim `forces --no-speeds` | `--step N`, `--plot` |
+| `forces MODEL.xml MOTION.mot -o OUT.sto` | MuJoCo: fits the exo to each frame of a **human** motion, then the loads, with damping from finite-difference speeds like the OpenSim one | `--no-speeds` (elastic only), `--step N` (speeds over the used frames: 1 matches OpenSim best), `--plot` |
 | `convert-human HUMAN.osim -o OUT.skeleton.json` | one-time conversion of a human `.osim` for the MuJoCo backend (needs OpenSim; also writes a human-only `.xml`) | |
 
 A typical workflow: copy a preset (or
@@ -497,7 +497,40 @@ tooltips in `config.PARAM_DOCS`): `timestep` (0.5 ms), `integrator`
 (`implicitfast`), `bushing_body_mass` (0.1 kg: the link body is a slice of the exo
 part it is welded to, so the exo mass, centre of mass and inertia do not change),
 `bushing_armature` (1e-4 kg·m² on the link hinges, keeps stiff damped straps
-stable), `weld_solref` / `weld_solimp` (nearly rigid welds: errors of micrometres).
+stable), `weld_solref` / `weld_solimp` (nearly rigid welds: errors of micrometres),
+`foot_contact_solref` / `foot_contact_solimp` (foot contacts, below).
+
+**Contacts.** In MuJoCo a contact comes from geometry: every pair of geoms allowed to
+collide (`contype` / `conaffinity`) makes a soft constraint whose force follows
+`solref` / `solimp` (time constant, damping ratio, impedance), with one friction
+coefficient. In the MJCF only the human's foot contact spheres (heel, metatarsals,
+hallux: the same spheres, radii and places as OpenSim) collide, and only with the
+floor plane; spheres among themselves, the bone capsules and every exo part are
+visual only, so the exo touches neither the human nor the floor (it is held by the
+couplings alone). Friction is OpenSim's static coefficient (0.8, also set on the floor,
+since MuJoCo uses the larger of the pair). The OpenSim law
+(`SmoothSphereHalfSpaceForce`: Hertz stiffness 1e6, Hunt-Crossley dissipation 2 s/m,
+dynamic and viscous friction) **cannot be carried over 1:1**: MuJoCo's contact
+stiffness is per unit effective mass, not a force law. The spheres therefore use
+MuJoCo's own defaults, written in the config as `mujoco.foot_contact_solref` [0.02, 1]
+and `foot_contact_solimp` [0.9, 0.95, 0.001]: a loaded sphere sinks about 0.4 mm
+whatever its load, against 2 to 25 mm (load-dependent) in OpenSim, so MuJoCo feet are
+much stiffer. Nothing this program computes depends on it (poses, fits and coupling
+loads are static); it matters only if you simulate walking with foot contact in
+MuJoCo, where you should tune these two values for your use.
+
+**What the MuJoCo backend does not have (yet)** compared with OpenSim:
+
+| Missing in MuJoCo | Now | Possible route |
+|---|---|---|
+| `sliding` and `contact` cuffs, `plate_contact` foot, custom bushing `expressions` | refused with a message listing each item; hidden in the MuJoCo viewer | `sliding`: slide joint along the bone + twist hinge with `frictionloss` (native Coulomb friction); `contact` / `plate_contact`: real geometry (pads against limb capsules, plate box against the floor) |
+| Muscles | MJCF has the skeleton and coordinate actuators only | MyoConverter on a Linux machine (see below) |
+| Foot contact law | MuJoCo soft contacts with default parameters, much stiffer than OpenSim (see Contacts) | calibrate `foot_contact_solref` / `solimp` against OpenSim walking |
+| Moco example | OpenSim only | no direct-collocation equivalent in MuJoCo |
+| `fit` command | `.osim` only (MuJoCo's `forces` and viewer fit internally) | write the MuJoCo fit to a `.mot` if needed |
+| Soft limits of the exo joints | dead-band spring, no 2° smoothing and no out-of-range damping | tendon damping |
+| Patella | follows the knee through a quartic fit, ~1.5° off (carries no exo) | higher-order fit |
+| Forward dynamics | checked only with the human locked (hanging exo settles, ±1–2%); walking with contact and forward simulation not validated (plan levels 6–7) | validation against OpenSim forward runs |
 
 **Validation** (`tests/test_mujoco.py`, skipped without `mujoco`):
 
@@ -508,9 +541,12 @@ stable), `weld_solref` / `weld_solimp` (nearly rigid welds: errors of micrometre
   squat, half squat, step up) match OpenSim for the 5/50/95% presets and the
   linear, nonlinear and ring models, with the same exo pose and with each
   simulator's own fit (within 1% or 0.5 N);
-* loads along `walking1.mot` match the OpenSim `fit` + `forces --no-speeds` pipeline
-  (the MuJoCo `forces` is elastic only; the OpenSim one adds damping by default, e.g.
-  thigh cuff F_ml peak 34 N elastic vs 56 N with damping);
+* loads along `walking1.mot` match the OpenSim `fit` + `forces` pipeline: elastic only
+  (`--no-speeds`) within 1% or 0.5 N, and with damping (the default of both; damping
+  adds up to 87 N here) within 2.2 N of a 151 N peak at full frame rate (both use
+  finite-difference speeds, so the gap grows with `--step`);
+* foot contacts: only the foot spheres and the floor collide, with the configured
+  `solref` / `solimp` and OpenSim's friction;
 * the MJCF itself: with the human locked, the hanging exo settles with the
   couplings carrying its weight (±1%) and welds within 0.1 mm; a dynamic settle
   ends at the static fit (±2%).

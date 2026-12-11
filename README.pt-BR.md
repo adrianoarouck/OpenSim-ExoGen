@@ -142,7 +142,7 @@ python -m exo_builder forces subject_hip_exo.osim walking1_exo.mot -o walking1_c
 | `fit MODELO.osim MOVIMENTO.mot -o SAIDA.mot` | coordenadas do exo para um movimento humano (resultado de IK), ver [Cinemática do exo](#cinemática-do-exo-a-partir-do-humano) | `--step N` usa um quadro a cada N |
 | `forces MODELO.osim MOVIMENTO.mot -o SAIDA.sto` | cargas nos cuffs/cinto/amarração ao longo de um movimento com coordenadas do humano **e** do exo (ex.: saída do `fit`) | `--plot ARQ.png`, `--no-speeds` ignora o amortecimento |
 | `build CONFIG --backend mujoco -o SAIDA.xml` | o mesmo exo no humano MuJoCo, em MJCF | `--model ESQUELETO.json` (padrão: o modelo convertido que vem no repositório), `--name`, `--info` |
-| `forces MODELO.xml MOVIMENTO.mot -o SAIDA.sto` | MuJoCo: ajusta o exo a cada quadro de um movimento **do humano** e calcula as cargas. Só a parte elástica (ajuste estático, sem amortecimento): compare com o `forces --no-speeds` do OpenSim | `--step N`, `--plot` |
+| `forces MODELO.xml MOVIMENTO.mot -o SAIDA.sto` | MuJoCo: ajusta o exo a cada quadro de um movimento **do humano** e calcula as cargas, com amortecimento por velocidades de diferenças finitas, como o do OpenSim | `--no-speeds` (só elástico), `--step N` (velocidades sobre os quadros usados: 1 é o mais próximo do OpenSim), `--plot` |
 | `convert-human HUMANO.osim -o SAIDA.skeleton.json` | conversão única de um `.osim` humano para o backend MuJoCo (precisa do OpenSim; também grava um `.xml` só do humano) | |
 
 Fluxo típico: copie um preset (ou
@@ -484,7 +484,41 @@ tooltips em `config.PARAM_DOCS`): `timestep` (0,5 ms), `integrator`
 peça do exo a que é soldado, então massa, centro de massa e inércia do exo não
 mudam), `bushing_armature` (1e-4 kg·m² nos hinges de ligação, mantém estáveis as
 cintas rígidas com amortecimento), `weld_solref` / `weld_solimp` (welds quase
-rígidos: erros de micrômetros).
+rígidos: erros de micrômetros), `foot_contact_solref` / `foot_contact_solimp`
+(contatos do pé, abaixo).
+
+**Contatos.** No MuJoCo o contato nasce da geometria: cada par de geoms que pode
+colidir (`contype` / `conaffinity`) gera uma restrição macia cuja força segue
+`solref` / `solimp` (constante de tempo, razão de amortecimento, impedância), com um
+único coeficiente de atrito. No MJCF só as esferas de contato do pé do humano
+(calcanhar, metatarsos, hálux: as mesmas esferas, raios e posições do OpenSim)
+colidem, e só com o plano do chão; esferas entre si, cápsulas dos ossos e todas as
+peças do exo são só visuais, então o exo não encosta no humano nem no chão (fica
+preso apenas pelos acoplamentos). O atrito é o coeficiente estático do OpenSim (0,8,
+posto também no chão, pois o MuJoCo usa o maior do par). A lei do OpenSim
+(`SmoothSphereHalfSpaceForce`: rigidez de Hertz 1e6, dissipação de Hunt-Crossley
+2 s/m, atrito dinâmico e viscoso) **não dá para converter 1:1**: a rigidez de contato
+do MuJoCo é por unidade de massa efetiva, não uma lei de força. Por isso as esferas
+usam os padrões do próprio MuJoCo, escritos na config como
+`mujoco.foot_contact_solref` [0,02, 1] e `foot_contact_solimp` [0,9, 0,95, 0,001]: uma
+esfera carregada afunda cerca de 0,4 mm qualquer que seja a carga, contra 2 a 25 mm
+(dependendo da carga) no OpenSim, então os pés no MuJoCo são bem mais rígidos. Nada
+do que este programa calcula depende disso (poses, ajustes e cargas nos acoplamentos
+são estáticos); só importa se você simular marcha com contato do pé no MuJoCo, e aí
+vale ajustar esses dois valores para o seu caso.
+
+**O que o backend MuJoCo ainda não tem** em relação ao OpenSim:
+
+| Falta no MuJoCo | Hoje | Caminho possível |
+|---|---|---|
+| Cuffs `sliding` e `contact`, pé `plate_contact`, `expressions` customizadas | recusados com mensagem listando cada item; ocultos no visualizador MuJoCo | `sliding`: junta deslizante ao longo do osso + hinge de torção com `frictionloss` (atrito de Coulomb nativo); `contact` / `plate_contact`: geometria de verdade (almofadas contra cápsulas do membro, caixa da placa contra o chão) |
+| Músculos | o MJCF tem só o esqueleto e os atuadores de coordenada | MyoConverter numa máquina Linux (ver abaixo) |
+| Lei de contato do pé | contatos macios do MuJoCo com parâmetros padrão, bem mais rígidos que no OpenSim (ver Contatos) | calibrar `foot_contact_solref` / `solimp` contra marcha no OpenSim |
+| Exemplo Moco | só OpenSim | sem equivalente de colocação direta no MuJoCo |
+| Comando `fit` | só `.osim` (o `forces` e o visualizador do MuJoCo ajustam internamente) | gravar o ajuste do MuJoCo num `.mot`, se preciso |
+| Limites suaves das juntas do exo | mola com zona morta, sem a suavização de 2° e sem amortecimento fora da faixa | amortecimento no tendão |
+| Patela | segue o joelho por ajuste quártico, ~1,5° de diferença (não carrega o exo) | ajuste de ordem maior |
+| Dinâmica direta | conferida só com o humano travado (exo pendurado assenta, ±1–2%); marcha com contato e simulação para frente não validadas (níveis 6–7 do plano) | validação contra simulações do OpenSim |
 
 **Validação** (`tests/test_mujoco.py`, pulado sem `mujoco`):
 
@@ -495,9 +529,13 @@ rígidos: erros de micrômetros).
   sentado, agachado, meio agachamento, subir degrau) batem com o OpenSim nos presets
   5/50/95% e nos modelos linear, nonlinear e ring, com a mesma pose do exo e com o
   ajuste de cada simulador (dentro de 1% ou 0,5 N);
-* as cargas ao longo do `walking1.mot` batem com o fluxo `fit` + `forces --no-speeds` do
-  OpenSim (o `forces` do MuJoCo é só elástico; o do OpenSim soma o amortecimento por
-  padrão, por exemplo pico de F_ml na coxa de 34 N elástico contra 56 N com amortecimento);
+* as cargas ao longo do `walking1.mot` batem com o fluxo `fit` + `forces` do OpenSim:
+  só elásticas (`--no-speeds`) dentro de 1% ou 0,5 N, e com amortecimento (padrão dos
+  dois; aqui o amortecimento soma até 87 N) dentro de 2,2 N num pico de 151 N com todos
+  os quadros (os dois usam velocidades por diferenças finitas, então a diferença cresce
+  com o `--step`);
+* contatos do pé: só as esferas do pé e o chão colidem, com o `solref` / `solimp`
+  configurados e o atrito do OpenSim;
 * o próprio MJCF: com o humano travado, o exo pendurado assenta com os acoplamentos
   carregando o seu peso (±1%) e welds dentro de 0,1 mm; um assentamento dinâmico
   termina no ajuste estático (±2%).

@@ -168,7 +168,8 @@ DEFAULTS = {
     },
     # MuJoCo backend only (ignored by OpenSim). See mujoco_backend/emitter.py.
     "mujoco": {"timestep": 0.0005, "integrator": "implicitfast", "bushing_body_mass": 0.1,
-               "bushing_armature": 1.0e-4, "weld_solref": [0.001, 1.0], "weld_solimp": [0.9999, 0.9999, 0.001]},
+               "bushing_armature": 1.0e-4, "weld_solref": [0.001, 1.0], "weld_solimp": [0.9999, 0.9999, 0.001],
+               "foot_contact_solref": [0.02, 1.0], "foot_contact_solimp": [0.9, 0.95, 0.001]},
     "overrides": {},
 }
 MUJOCO_INTEGRATORS = ("euler", "implicit", "implicitfast", "rk4")
@@ -283,6 +284,8 @@ PARAM_DOCS = {
     "bushing_armature": ("kg·m²", "Rotational armature of the 3 hinge joints of each coupling link body (not of ring bodies). Keeps stiff, damped straps stable at the default time step; it only adds inertia to the link body's tilting, statics are unchanged."),
     "weld_solref": ("s, -", "MuJoCo solref of the welds (coupling link <-> exo, weld belt/foot): [time constant, damping ratio]. The time constant must be >= 2 x timestep; smaller = stiffer weld."),
     "weld_solimp": ("", "MuJoCo solimp of the welds [dmin, dmax, width]. Close to 1 = nearly rigid (the default keeps weld errors in the micrometre range)."),
+    "foot_contact_solref": ("s, -", "MuJoCo solref of the foot contact spheres and the floor: [time constant, damping ratio] (default = MuJoCo's). MuJoCo contacts are soft constraints whose stiffness is per unit effective mass, so OpenSim's Hunt-Crossley stiffness (1e6) and dissipation (2 s/m) cannot be converted 1:1: with the defaults a loaded sphere sinks ~0.4 mm whatever the load, against 2-25 mm (load-dependent) in OpenSim. A larger time constant or smaller solimp gives softer, deeper contacts. Not used by any computation of this program (poses, fit, forces are static)."),
+    "foot_contact_solimp": ("", "MuJoCo solimp of the foot contact spheres and the floor [dmin, dmax, width] (default = MuJoCo's). Friction is OpenSim's static friction coefficient (MuJoCo has one coefficient, no dynamic/viscous friction)."),
 }
 
 # References cited by MODEL_DOCS (shown in the viewer tooltips and the README).
@@ -612,6 +615,15 @@ def validate(cfg):
         if not (isinstance(imp, list) and len(imp) in (3, 5) and all(isinstance(v, (int, float)) for v in imp)
                 and 0 < imp[0] < 1 and 0 < imp[1] < 1):
             errors.append("mujoco.weld_solimp must be [dmin, dmax, width] with dmin, dmax in (0, 1)")
+        cref, cimp = mj.get("foot_contact_solref"), mj.get("foot_contact_solimp")
+        if not (isinstance(cref, list) and len(cref) == 2 and all(isinstance(v, (int, float)) for v in cref)
+                and cref[0] != 0):
+            errors.append("mujoco.foot_contact_solref must be [time_constant, damping_ratio]")
+        elif isinstance(dt, (int, float)) and 0 < cref[0] < 2 * dt:
+            errors.append("mujoco.foot_contact_solref time constant must be >= 2 x mujoco.timestep (MuJoCo clamps it)")
+        if not (isinstance(cimp, list) and len(cimp) in (3, 5) and all(isinstance(v, (int, float)) for v in cimp)
+                and 0 < cimp[0] < 1 and 0 < cimp[1] < 1):
+            errors.append("mujoco.foot_contact_solimp must be [dmin, dmax, width] with dmin, dmax in (0, 1)")
     size = cfg.get("human", {}).get("size") or {}
     for key in ("height", "hip_width", "mass"):
         v = size.get(key)

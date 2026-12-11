@@ -165,6 +165,7 @@ class MuJoCoEmitter:
         check_supported(ir)
         sp.option.timestep = float(self.opt["timestep"])
         sp.option.integrator = INTEGRATORS[self.opt["integrator"]]
+        self._foot_contacts()
         inertial = {b.name: b for b in ir.bodies}
         merged = self._merged_rings()
         for js in ir.joints:  # every exo body is the child of exactly one joint, parents first
@@ -177,6 +178,21 @@ class MuJoCoEmitter:
             self._weld(c.name, self.site(c.frame1), self.site(c.frame2))
         self._keyframe()
         return sp
+
+    def _foot_contacts(self):
+        """Human contact spheres and floor: MuJoCo soft contacts with the configured solref/solimp.
+        The OpenSim Hunt-Crossley stiffness/dissipation cannot be carried over (MuJoCo contact
+        stiffness is per unit effective mass); the friction is the OpenSim static friction."""
+        d = self.human.desc
+        names = [s["name"] for s in d.get("contact_spheres", [])] + ([d["floor"]["name"]] if d.get("floor") else [])
+        imp = list(self.opt["foot_contact_solimp"])
+        imp += [0.5, 2.0][len(imp) - 3:]  # MuJoCo's midpoint and power when only [dmin, dmax, width]
+        mu = min((s.get("static_friction", 1.0) for s in d.get("contact_spheres", [])), default=1.0)
+        for g in self.spec.geoms:
+            if g.name in names:
+                g.solref, g.solimp = list(self.opt["foot_contact_solref"]), imp
+                if d.get("floor") and g.name == d["floor"]["name"]:  # MuJoCo takes the max of the pair
+                    g.friction = [mu, g.friction[1], g.friction[2]]
 
     def _merged_rings(self):
         """{ring body: tissue BushingSpec} for bushings whose frame2 is a body whose joint starts at

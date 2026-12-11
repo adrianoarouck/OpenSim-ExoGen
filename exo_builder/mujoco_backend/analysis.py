@@ -274,15 +274,17 @@ def read_motion(path):
     return table.pop("time"), table, header.get("inDegrees", "no").lower() == "yes"
 
 
-def loads_over_motion(model, path, step=1, fit=True):
+def loads_over_motion(model, path, step=1, fit=True, speeds=True):
     """Fit the exo to every ``step``-th frame of a human motion and return (time, {coupling:
-    {key: array}}), like opensim_backend.analysis.coupling_loads_over_motion with speeds=False:
-    elastic loads of the static fit only (velocities are zero, so no damping)."""
+    {key: array}}), like opensim_backend.analysis.coupling_loads_over_motion. ``speeds``: the
+    loads include the coupling damping, with finite-difference speeds of the used frames
+    (finite_difference_qvel; they depend on ``step``, use 1 for the closest match to OpenSim);
+    False: elastic loads of the static fit only (= OpenSim ``speeds=False``)."""
     time, table, degrees = read_motion(path)
     data = mujoco.MjData(model)
     fitter = ExoFitter(model) if fit else None
-    rows = range(0, len(time), step)
-    loads, x = {}, None
+    rows = list(range(0, len(time), step))
+    Q, x = [], None
     for i in rows:
         coords = {}
         for name, v in table.items():
@@ -294,8 +296,14 @@ def loads_over_motion(model, path, step=1, fit=True):
         set_pose(model, data, coords)
         if fitter is not None:
             x, _ = fitter.fit(data, x)
+        Q.append(data.qpos.copy())
+    t = np.asarray(time)[rows]
+    V = finite_difference_qvel(model, Q, t) if speeds else np.zeros((len(Q), model.nv))
+    loads = {}
+    for q, v in zip(Q, V):
+        data.qpos[:], data.qvel[:] = q, v
         for n, d in coupling_loads(model, data).items():
-            for k, v in d.items():
-                if np.ndim(v) == 0:
-                    loads.setdefault(n, {}).setdefault(k, []).append(float(v))
-    return time[list(rows)], {n: {k: np.array(v) for k, v in d.items()} for n, d in loads.items()}
+            for k, val in d.items():
+                if np.ndim(val) == 0:
+                    loads.setdefault(n, {}).setdefault(k, []).append(float(val))
+    return t, {n: {k: np.array(v) for k, v in d.items()} for n, d in loads.items()}
