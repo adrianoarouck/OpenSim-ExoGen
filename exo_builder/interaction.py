@@ -1,9 +1,12 @@
-"""Human <-> exo interaction elements: cuffs, belt, foot binding and foot contact.
+"""Human <-> exo interaction elements in the IR: cuffs, belt, foot binding and foot contact.
 
-Every coupling is a pair of PhysicalOffsetFrames that coincide at the default
-pose (zero preload): ``<name>_human`` on the human body (frame1) and
-``<name>_exo`` on the exo body (frame2). Frame axes: X = anterior (ap),
-Y = along the segment / up (longitudinal), Z = X x Y (mediolateral, points right).
+No simulator imports: these functions add specs to the layout's
+:class:`~exo_builder.ir.ExoIR`; the emitters turn them into forces.
+
+Every coupling is a pair of frames that coincide at the default pose (zero
+preload): ``<name>_human`` on the human body (frame1) and ``<name>_exo`` on
+the exo body (frame2). Frame axes: X = anterior (ap), Y = along the segment /
+up (longitudinal), Z = X x Y (mediolateral, points right).
 
 Cuff models (``config.MODEL_DOCS`` has the explanation and references):
 
@@ -15,103 +18,77 @@ Cuff models (``config.MODEL_DOCS`` has the explanation and references):
   on the limb axis against smooth Coulomb friction; tissue bushing ``<name>``
   (ring -> exo), so the force point is fixed on the exo and moves on the limb.
 * ``contact``: spheres ``<name>_pad<row>_<k>`` on the exo press on half-spaces
-  tangent to the skin (SmoothSphereHalfSpaceForce, compression only).
+  tangent to the skin (compression only).
 
-analysis.py and kinematics.py find these elements by the names above.
-
-Notes from probing the OpenSim 4.5/4.6 Python API (see tests/test_api_contract.py):
-* BushingForce has no calcStiffnessForce/calcDampingForce in Python; read the
-  forces with getRecordValues() (see analysis.py).
-* ExpressionBasedBushingForce expressions only know theta_x..z / delta_x..z.
-  A positive expression value is a restoring force (same sign as BushingForce).
+The analysis modules find these elements by the names above.
 """
-import functools
 import re
 
 import numpy as np
-import opensim as osim
 
-from .geometry import body_xyz_angles, offset_frame, osim_inertia, ring_inertia, vec3
+from .geometry import ring_inertia
+from .ir import (AXES, PAD_PATTERN, RING_MODELS, SLIDING_SUFFIXES, STRAP_SUFFIX, BodySpec, BushingSpec,  # noqa: F401
+                 ContactForceSpec, DofSpec, FrameSpec, FrictionSpec, HalfSpaceSpec, JointSpec, Preload, Ref,
+                 RetargetContact, SphereSpec, TransformAxis, WeldSpec)
 
-AXES = ("anteroposterior", "longitudinal", "mediolateral")  # coupling frame X, Y, Z
-SSHSF_PROPS = ("stiffness", "dissipation", "static_friction", "dynamic_friction", "viscous_friction",
-               "transition_velocity", "constant_contact_force", "hertz_smoothing", "hunt_crossley_smoothing")
-
-
-RING_MODELS = ("ring", "sliding")
-STRAP_SUFFIX = "_strap"
-SLIDING_SUFFIXES = ("_slide", "_twist")  # sliding-cuff coordinates: friction-held, not fitted
-PAD_RE = re.compile(r"^(?P<cuff>.+)_pad\d+_\d+$")
+PAD_RE = re.compile(PAD_PATTERN)
+PAD_PARAMS = ("dissipation", "static_friction", "dynamic_friction", "viscous_friction", "transition_velocity")
 
 
-def _v(d):
-    return osim.Vec3(*[float(d[k]) for k in AXES])
+def __getattr__(name):  # backwards compatible: the contact law is OpenSim's
+    if name in ("contact_curve", "contact_depth"):
+        from .opensim_backend import contact
+        return getattr(contact, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def coupling_frames(name, center_g, R_g, human_body, exo_body, human_pose, exo_pose):
+def coupling_frames(layout, name, center_g, R_g, human_body, exo_body):
     """Frames on both bodies, coincident with (center_g, R_g) at the default pose."""
-    R_h, p_h = human_pose
-    R_e, p_e = exo_pose
-    f_h = offset_frame(f"{name}_human", human_body, R_h.T @ (center_g - p_h), R_h.T @ R_g)
-    f_e = offset_frame(f"{name}_exo", exo_body, R_e.T @ (center_g - p_e), R_e.T @ R_g)
-    human_body.addComponent(f_h)
-    exo_body.addComponent(f_e)
+    R_h, p_h = layout.L.body_pose[human_body]
+    R_e, p_e = layout.exo_pose[exo_body]
+    f_h = FrameSpec(f"{name}_human", human_body, R_h.T @ (center_g - p_h), R_h.T @ R_g)
+    f_e = FrameSpec(f"{name}_exo", exo_body, R_e.T @ (center_g - p_e), R_e.T @ R_g)
+    layout.ir.attachments += [f_h, f_e]
     return f_h, f_e
 
 
-def make_coupling(name, f_h, f_e, spec):
-    """Force/constraint linking the two frames according to ``spec['model']``."""
+def _xyz(d):
+    return tuple(float(d[k]) for k in AXES)
+
+
+def coupling_spec(name, ref1, ref2, spec):
+    """Bushing or weld linking the two frames according to ``spec['model']``."""
     model = spec.get("model", "linear")
     if model == "weld":
-        wc = osim.WeldConstraint()
-        wc.setName(name)
-        wc.connectSocket_frame1(f_h)
-        wc.connectSocket_frame2(f_e)
-        return wc
-    if model in ("linear", "bushing"):
-        return osim.BushingForce(name, f_h, f_e,
-                                 _v(spec["stiffness_translational"]), _v(spec["stiffness_rotational"]),
-                                 _v(spec["damping_translational"]), _v(spec["damping_rotational"]))
-    if model == "nonlinear":
-        f = osim.ExpressionBasedBushingForce(name, f_h, f_e)
-        cubic = spec.get("stiffness_cubic", {})
-        for ax, key, var in zip(AXES, ("Fx", "Fy", "Fz"), ("delta_x", "delta_y", "delta_z")):
-            k1, k3 = float(spec["stiffness_translational"][ax]), float(cubic.get(ax, 0.0))
-            expr = f"{k1}*{var}" + (f" + {k3}*{var}^3" if k3 else "")
-            getattr(f, f"set{key}Expression")(expr)
-        for ax, key, var in zip(AXES, ("Mx", "My", "Mz"), ("theta_x", "theta_y", "theta_z")):
-            getattr(f, f"set{key}Expression")(f"{float(spec['stiffness_rotational'][ax])}*{var}")
-        for key, expr in (spec.get("expressions") or {}).items():
-            getattr(f, f"set{key}Expression")(str(expr))
-        f.set_translational_damping(_v(spec["damping_translational"]))
-        f.set_rotational_damping(_v(spec["damping_rotational"]))
-        return f
-    raise ValueError(f"unknown coupling model {model!r}")
+        return WeldSpec(name, ref1, ref2)
+    if model not in ("linear", "bushing", "nonlinear"):
+        raise ValueError(f"unknown coupling model {model!r}")
+    nonlinear = model == "nonlinear"
+    cubic = spec.get("stiffness_cubic", {}) if nonlinear else {}
+    return BushingSpec(name, ref1, ref2, "nonlinear" if nonlinear else "linear",
+                       _xyz(spec["stiffness_translational"]), _xyz(spec["stiffness_rotational"]),
+                       _xyz(spec["damping_translational"]), _xyz(spec["damping_rotational"]),
+                       tuple(float(cubic.get(ax, 0.0)) for ax in AXES),
+                       {k: str(v) for k, v in (spec.get("expressions") or {}).items()} if nonlinear else {})
 
 
-def _register(builder, name, kind, side, segment, human_body, exo_body, center_g, spec):
-    builder.info["couplings"].append({
+def _add(layout, elem):
+    (layout.ir.constraints if isinstance(elem, WeldSpec) else layout.ir.forces).append(elem)
+
+
+def _register(layout, name, kind, side, segment, human_body, exo_body, center_g, spec):
+    layout.info["couplings"].append({
         "name": name, "kind": kind, "side": side, "segment": segment,
         "model": spec.get("model", "linear"),
-        "human_body": human_body.getName(), "exo_body": exo_body.getName(),
+        "human_body": human_body, "exo_body": exo_body,
         "center": [float(x) for x in center_g]})
 
 
-def _frames(builder, name, human_body, exo_body, center_g, R_g):
-    return coupling_frames(name, center_g, R_g, human_body, exo_body,
-                           builder.L.body_pose[human_body.getName()], builder.exo_pose[exo_body.getName()])
-
-
-def add_coupling(builder, name, kind, side, segment, human_body, exo_body, center_g, R_g, spec):
-    """Create frames + force/constraint and register the coupling in ``builder.info``."""
-    m = builder.model
-    f_h, f_e = _frames(builder, name, human_body, exo_body, center_g, R_g)
-    elem = make_coupling(name, f_h, f_e, spec)
-    if isinstance(elem, osim.Constraint):
-        m.addConstraint(elem)
-    else:
-        m.addForce(elem)
-    _register(builder, name, kind, side, segment, human_body, exo_body, center_g, spec)
+def add_coupling(layout, name, kind, side, segment, human_body, exo_body, center_g, R_g, spec):
+    """Frames + bushing/weld, registered in ``layout.info``."""
+    f_h, f_e = coupling_frames(layout, name, center_g, R_g, human_body, exo_body)
+    _add(layout, coupling_spec(name, Ref(human_body, f_h.name), Ref(exo_body, f_e.name), spec))
+    _register(layout, name, kind, side, segment, human_body, exo_body, center_g, spec)
     return f_h, f_e
 
 
@@ -122,39 +99,37 @@ def _tissue_spec(spec):
     return dict(spec, model="nonlinear" if nonlinear else "linear")
 
 
-def add_cuff(builder, name, side, segment, human_body, exo_body, center_g, R_g, spec, radius, ring_mass):
+def add_cuff(layout, name, side, segment, human_body, exo_body, center_g, R_g, spec, radius, ring_mass):
     """Cuff with the model chosen in ``spec['model']``. Returns the body that carries the cuff shell."""
     model = spec.get("model", "linear")
     if model not in RING_MODELS + ("contact",):
-        add_coupling(builder, name, "cuff", side, segment, human_body, exo_body, center_g, R_g, spec)
+        add_coupling(layout, name, "cuff", side, segment, human_body, exo_body, center_g, R_g, spec)
         return exo_body
-    m = builder.model
-    f_h, f_e = _frames(builder, name, human_body, exo_body, center_g, R_g)
+    f_h, f_e = coupling_frames(layout, name, center_g, R_g, human_body, exo_body)
     shell_body = exo_body
     if model in RING_MODELS:
         mass = ring_mass if spec["ring"]["mass"] == "auto" else float(spec["ring"]["mass"])
-        ring = _ring_body(builder, name, human_body, f_h, mass, radius, spec["width"], sliding=model == "sliding")
+        ring = _ring_body(layout, name, human_body, f_h, center_g, R_g, mass, radius, spec["width"],
+                          sliding=model == "sliding")
         if model == "ring":
-            m.addForce(make_coupling(name, f_h, ring, _tissue_spec(spec)))
-            m.addForce(make_coupling(name + STRAP_SUFFIX, ring, f_e, dict(spec["ring"]["strap"], model="linear")))
+            _add(layout, coupling_spec(name, Ref(human_body, f_h.name), Ref(ring), _tissue_spec(spec)))
+            _add(layout, coupling_spec(name + STRAP_SUFFIX, Ref(ring), Ref(exo_body, f_e.name),
+                                       dict(spec["ring"]["strap"], model="linear")))
         else:
-            m.addForce(make_coupling(name, ring, f_e, _tissue_spec(spec)))
-            _add_friction(m, name, spec["sliding"], radius)
+            _add(layout, coupling_spec(name, Ref(ring), Ref(exo_body, f_e.name), _tissue_spec(spec)))
+            _add_friction(layout, name, spec["sliding"], radius)
         shell_body = ring
     else:
-        _add_contact_pads(builder, name, side, human_body, exo_body, center_g, R_g, spec, radius)
-    _register(builder, name, "cuff", side, segment, human_body, exo_body, center_g, spec)
+        _add_contact_pads(layout, name, side, human_body, exo_body, center_g, R_g, spec, radius)
+    _register(layout, name, "cuff", side, segment, human_body, exo_body, center_g, spec)
     return shell_body
 
 
-def _ring_body(builder, name, human_body, f_h, mass, radius, width, sliding):
+def _ring_body(layout, name, human_body, f_h, center_g, R_g, mass, radius, width, sliding):
     """Cuff ring on a joint whose parent frame is ``<name>_human`` (ring frame = cuff frame at rest)."""
-    m = builder.model
-    body = osim.Body(f"exo_{name}_ring", mass, osim.Vec3(0),
-                     osim_inertia(ring_inertia(mass, radius, width, np.array([0.0, 1.0, 0.0]))))
-    m.addBody(body)
-    builder.info["bodies"].append(body.getName())
-    st = osim.SpatialTransform()
+    body = layout.add_body(BodySpec(f"exo_{name}_ring", mass, np.zeros(3),
+                                    ring_inertia(mass, radius, width, np.array([0.0, 1.0, 0.0])),
+                                    R_g, np.asarray(center_g, dtype=float))).name
     if sliding:
         # rotation about the limb axis (Y) + translation along it; other axes frozen
         dofs = {0: (f"{name}_twist", (0, 1, 0)), 4: (f"{name}_slide", (0, 1, 0))}
@@ -164,89 +139,33 @@ def _ring_body(builder, name, human_body, f_h, mass, radius, width, sliding):
                 enumerate((("rz", (0, 0, 1)), ("rx", (1, 0, 0)), ("ry", (0, 1, 0)),
                            ("tx", (1, 0, 0)), ("ty", (0, 1, 0)), ("tz", (0, 0, 1))))}
         axes = {}
-    for i in range(6):
-        ta = st.getTransformAxis(i)
-        if i in dofs:
-            ta.set_coordinates(0, dofs[i][0])
-            ta.setAxis(osim.Vec3(*dofs[i][1]))
-            ta.set_function(osim.LinearFunction(1, 0))
-        else:
-            ta.setAxis(osim.Vec3(*axes[i]))
-    j = osim.CustomJoint(f"{name}_ring_joint", human_body, f_h.get_translation(), f_h.get_orientation(),
-                         body, osim.Vec3(0), osim.Vec3(0), st)
-    m.addJoint(j)  # coordinates exist only after addJoint()
-    builder.info["joints"].append(j.getName())
-    for k in range(j.numCoordinates()):
-        c = j.upd_coordinates(k)
-        lim = np.pi if c.getMotionType() == 1 else 0.5
-        c.set_range(0, -lim)
-        c.set_range(1, lim)
-        c.setDefaultClamped(False)
-        builder.info["coordinates"].append(c.getName())
+    transform = [TransformAxis(dofs[i][1], dofs[i][0]) if i in dofs else TransformAxis(axes[i]) for i in range(6)]
+    coords = []
+    for i in sorted(dofs):  # coordinate order = axis order
+        lim = np.pi if i < 3 else 0.5
+        coords.append(DofSpec(dofs[i][0], i < 3, (-lim, lim), clamped=False))
+        layout.info["coordinates"].append(dofs[i][0])
+    layout.add_joint(JointSpec(f"{name}_ring_joint", "custom", human_body, body, f_h.pos, f_h.R, transform, coords))
     return body
 
 
-def _add_friction(model, name, sl, radius):
+def _add_friction(layout, name, sl, radius):
     """Smooth Coulomb friction (+ viscous term) on the slide and twist coordinates."""
     Fc, vt, c = sl["friction_coefficient"] * sl["normal_force"], sl["transition_velocity"], sl["viscous_damping"]
     r = float(radius)
     for coord, peak, v_t, visc in ((f"{name}_slide", Fc, vt, c), (f"{name}_twist", Fc * r, vt / r, c * r * r)):
-        f = osim.ExpressionBasedCoordinateForce(coord, f"-{peak!r}*tanh(qdot/{v_t!r}) - {visc!r}*qdot")
-        f.setName(f"{coord}_friction")
-        model.addForce(f)
+        layout.ir.forces.append(FrictionSpec(f"{coord}_friction", coord, peak, v_t, visc))
 
 
-@functools.lru_cache(maxsize=64)
-def contact_curve(stiffness, radius):
-    """(depth, force, energy) of a SmoothSphereHalfSpaceForce with default smoothing.
+def _add_contact_pads(layout, name, side, human_body, exo_body, center_g, R_g, spec, radius):
+    """Rows of pads around the limb: sphere on the exo, tangent half-space on the human.
 
-    Sampled on a one-sphere probe model, so it matches OpenSim's force law exactly
-    (Hertz + smoothing); depths from -radius/2 (no contact) to radius. ``energy`` is
-    the integral of the force, used by kinematics.py to fit the exo pose.
+    Each sphere is placed so that it presses on the skin with the preload force; the
+    indentation that takes depends on the backend's contact law (see ir.Preload).
     """
-    m = osim.Model()
-    m.setGravity(osim.Vec3(0))
-    b = osim.Body("b", 1.0, osim.Vec3(0), osim.Inertia(1.0))
-    m.addBody(b)
-    m.addJoint(osim.SliderJoint("j", m.getGround(), osim.Vec3(0), osim.Vec3(0, 0, np.pi / 2),
-                                b, osim.Vec3(0), osim.Vec3(0, 0, np.pi / 2)))  # slides along Y
-    sph = osim.ContactSphere(radius, osim.Vec3(0), b, "s")
-    hs = osim.ContactHalfSpace(osim.Vec3(0), osim.Vec3(0, 0, -np.pi / 2), m.getGround(), "h")
-    m.addContactGeometry(sph)
-    m.addContactGeometry(hs)
-    f = osim.SmoothSphereHalfSpaceForce("f", sph, hs)
-    f.set_stiffness(stiffness)
-    f.set_dissipation(0.0)
-    m.addForce(f)
-    s = m.initSystem()
-    q = m.getCoordinateSet().get(0)
-    depth = np.concatenate([np.linspace(-radius / 2, 0, 50, endpoint=False),
-                            np.geomspace(radius * 1e-4, radius, 400)])
-    force = []
-    for d in depth:
-        q.setValue(s, radius - d)
-        m.realizeDynamics(s)
-        force.append(f.getRecordValues(s).get(1))
-    force = np.maximum.accumulate(np.array(force))
-    energy = np.concatenate([[0.0], np.cumsum(0.5 * (force[1:] + force[:-1]) * np.diff(depth))])
-    return depth, force, energy
-
-
-def contact_depth(stiffness, radius, force):
-    """Indentation at which a pad of this stiffness and radius pushes with ``force``."""
-    d, F, _ = contact_curve(stiffness, radius)
-    if F[-1] < force:
-        raise ValueError(f"contact: preload {force} N needs more than the pad radius of indentation; "
-                         f"raise the stiffness or the pad radius")
-    return float(np.interp(force, F, d))
-
-
-def _add_contact_pads(builder, name, side, human_body, exo_body, center_g, R_g, spec, radius):
-    """Rows of pads around the limb: sphere on the exo, tangent half-space on the human."""
-    m, L = builder.model, builder.L
+    L = layout.L
     ct = spec["contact"]
-    R_h, p_h = L.body_pose[human_body.getName()]
-    R_e, p_e = builder.exo_pose[exo_body.getName()]
+    R_h, p_h = L.body_pose[human_body]
     lat = R_g.T @ L.lateral(side)  # lateral (bar side) direction in the cuff frame
     lat_angle = np.arctan2(lat[2], lat[0])
     n_around, rows, rp = int(ct["pads_around"]), int(ct["rows"]), float(ct["pad_radius"])
@@ -260,75 +179,48 @@ def _add_contact_pads(builder, name, side, human_body, exo_body, center_g, R_g, 
             gap = abs((phi - lat_angle + np.pi) % (2 * np.pi) - np.pi)
             shell = gap <= half_arc + 1e-9
             E = float(ct["stiffness_shell"] if shell else ct["stiffness_strap"])
-            depth = contact_depth(E, rp, float(ct["preload_force"]))
             n_g = R_g @ np.array([np.cos(phi), 0.0, np.sin(phi)])  # outward normal of the skin
             skin_g = center_g + y * y_axis + radius * n_g
             pname = f"{name}_pad{row}_{k}"
-            # ContactHalfSpace: solid on the +X side of its frame, so X points into the limb.
+            # Half-space frame: X points into the limb (solid side).
             R_hs = np.column_stack([-n_g, y_axis, np.cross(-n_g, y_axis)])
-            hs = osim.ContactHalfSpace(vec3(R_h.T @ (skin_g - p_h)), vec3(body_xyz_angles(R_h.T @ R_hs)),
-                                       human_body, f"{pname}_skin")
-            sph = osim.ContactSphere(rp, vec3(R_e.T @ (skin_g + (rp - depth) * n_g - p_e)), exo_body,
-                                     f"{pname}_sphere")
-            m.addContactGeometry(hs)
-            m.addContactGeometry(sph)
-            f = osim.SmoothSphereHalfSpaceForce(pname, sph, hs)
-            f.set_stiffness(E)
-            for prop in ("dissipation", "static_friction", "dynamic_friction", "viscous_friction",
-                         "transition_velocity"):
-                getattr(f, f"set_{prop}")(float(ct[prop]))
-            m.addForce(f)
-            pads.append({"name": pname, "shell": bool(shell), "depth": float(depth)})
-    builder.info["contacts"].append({"cuff": name, "pads": pads})
+            layout.ir.contact_geometry += [
+                HalfSpaceSpec(f"{pname}_skin", human_body, R_h.T @ (skin_g - p_h), R=R_h.T @ R_hs),
+                SphereSpec(f"{pname}_sphere", exo_body, rp,
+                           preload=Preload(skin_g, n_g, float(ct["preload_force"]), E))]
+            layout.ir.forces.append(ContactForceSpec(pname, f"{pname}_sphere", f"{pname}_skin",
+                                                     {"stiffness": E, **{p: float(ct[p]) for p in PAD_PARAMS}}))
+            pads.append({"name": pname, "shell": bool(shell), "depth": None})  # depth: set by the emitter
+    layout.info["contacts"].append({"cuff": name, "pads": pads})
 
 
 # ------------------------------------------------------------- foot contact
-def add_plate_contact(builder, view, side, exo_foot, plate_top_center_g, thickness):
+def add_plate_contact(layout, view, side, exo_foot, plate_top_center_g, thickness):
     """plate_contact mode: human spheres push on the plate, plate spheres push on the floor."""
-    m, L = builder.model, builder.L
-    R_e, p_e = builder.exo_pose[exo_foot.getName()]
-    cgs = m.getContactGeometrySet()
+    L = layout.L
+    R_e, p_e = layout.exo_pose[exo_foot]
     floor_name = view["human"]["floor"]
-    if not cgs.contains(floor_name):
+    if floor_name not in L.snapshot.contact_geometry:
         raise KeyError(f"floor contact geometry '{floor_name}' not found")
-    floor = osim.ContactHalfSpace.safeDownCast(cgs.get(floor_name))  # owned by the model: safe
 
-    # Half-space on top of the plate. ContactHalfSpace's outward normal is -X of
-    # its frame, so rotate -90 deg about Z to point it up (like the floor).
     hs_name = f"exo_foot_{side}_plate"
-    hs = osim.ContactHalfSpace(vec3(R_e.T @ (plate_top_center_g - p_e)), osim.Vec3(0, 0, -np.pi / 2),
-                               exo_foot, hs_name)
-    m.addContactGeometry(hs)
+    layout.ir.contact_geometry.append(HalfSpaceSpec(hs_name, exo_foot, R_e.T @ (plate_top_center_g - p_e),
+                                                    normal=np.array([0.0, 1.0, 0.0])))  # plate top = +Y
 
     spheres = {s["name"]: s for s in L.foot_contacts(view)}
     sole = L.foot_footprint(view, side)["sole"]
-    moved, added = [], []
-    fs = m.getForceSet()
-    human_forces = []
-    for i in range(fs.getSize()):
-        f = osim.SmoothSphereHalfSpaceForce.safeDownCast(fs.get(i))
-        if f is None:
-            continue
-        sphere_path = f.getSocket("sphere").getConnecteePath()
-        sname = sphere_path.split("/")[-1]
-        if sname in spheres:
-            human_forces.append((f, sname))
+    human_forces = [f for f in L.snapshot.contact_forces if f.sphere in spheres]
     if not human_forces:
-        raise RuntimeError(f"plate_contact: no SmoothSphereHalfSpaceForce found on the {side} foot")
-    for f, sname in human_forces:
-        s = spheres[sname]
-        f.connectSocket_half_space(hs)
-        moved.append(f.getName())
+        raise RuntimeError(f"plate_contact: no sphere/half-space contact force found on the {side} foot")
+    moved, added = [], []
+    for f in human_forces:
+        s = spheres[f.sphere]
+        layout.ir.human_edits.append(RetargetContact(f.name, hs_name))
+        moved.append(f.name)
         # Copy of the sphere under the plate, touching the plate bottom.
         c = s["center"] + (sole - thickness + s["radius"] - np.dot(s["center"], L.up)) * L.up
-        exo_sphere = osim.ContactSphere(s["radius"], vec3(R_e.T @ (c - p_e)), exo_foot, f"exo_{sname}")
-        m.addContactGeometry(exo_sphere)
-        # Do not use safeDownCast(f.clone()): the clone is a Python temporary that
-        # gets freed, and the next call aborts the interpreter.
-        f2 = osim.SmoothSphereHalfSpaceForce(f"exo_{f.getName()}", exo_sphere, floor)
-        for prop in SSHSF_PROPS:
-            getattr(f2, f"set_{prop}")(getattr(f, f"get_{prop}")())
-        m.addForce(f2)
-        added.append(f2.getName())
-    builder.info["contacts"].append({"side": side, "plate": hs_name, "human_forces_on_plate": moved,
-                                     "plate_forces_on_floor": added})
+        layout.ir.contact_geometry.append(SphereSpec(f"exo_{f.sphere}", exo_foot, s["radius"], R_e.T @ (c - p_e)))
+        layout.ir.forces.append(ContactForceSpec(f"exo_{f.name}", f"exo_{f.sphere}", floor_name, dict(f.params)))
+        added.append(f"exo_{f.name}")
+    layout.info["contacts"].append({"side": side, "plate": hs_name, "human_forces_on_plate": moved,
+                                    "plate_forces_on_floor": added})

@@ -17,7 +17,7 @@ test = ["pytest"]
 exo-builder = "exo_builder.cli:main"
 
 [tool.setuptools]
-packages = ["exo_builder", "exo_builder.viewer"]
+packages = ["exo_builder", "exo_builder.opensim_backend", "exo_builder.viewer"]
 
 [tool.setuptools.package-data]
 exo_builder = ["presets/*.yaml"]

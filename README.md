@@ -13,7 +13,8 @@ ground contact) and computes the interaction forces.
 ## Layout
 
 ```
-exo_builder/        package (config, builder, interaction, analysis, kinematics, CLI)
+exo_builder/        package (config, layout, IR, CLI); see "Architecture" below
+  opensim_backend/  OpenSim adapter, emitter, analysis and exo kinematics fit
   presets/          ready-made exos in YAML
   viewer/           web viewer
 examples/           moco_track_exo.py (MocoTrack with an exo)
@@ -22,6 +23,27 @@ models/             subject_walk_contact.osim (base human model) + Geometry/ (.v
 data/walking/       gait data: MARKERS (.trc), MOCAP-IK (.mot), FORCE-MOT, SETUP-ID, SO-results
 legacy/             scripts, models, setups and outputs of the old workflow (see legacy/README.md)
 ```
+
+### Architecture
+
+The generator is split so that a second simulator (MuJoCo is planned) only needs
+its own adapter and emitter:
+
+```
+human model --backend human adapter--> HumanSnapshot --landmarks.py--> Landmarks
+config + Landmarks --layout.py + interaction.py--> ExoIR (ir.py)
+ExoIR --backend emitter--> simulator model (opensim_backend/emitter.py -> .osim)
+```
+
+`ir.py`, `landmarks.py`, `layout.py`, `interaction.py`, `config.py`, `geometry.py`
+and `analysis.py` (common load format, summaries, plots) do not import OpenSim
+(`tests/test_ir.py` checks this). The IR is a list of bodies, frames, shapes,
+joints, coordinate forces, bushings, welds and contacts in the human model's
+ground frame and body frames, in SI units. `opensim_backend/` holds everything
+that talks to OpenSim; the old module paths (`exo_builder.analysis`,
+`exo_builder.kinematics`, `exo_builder.human`, ...) still work. The viewer talks to
+a `Session` interface (`viewer/session.py`, with the JSON contract of the page);
+`viewer/opensim_session.py` implements it and `--backend` chooses it.
 
 ## Installation
 
@@ -364,7 +386,7 @@ modified model.
 ## Viewer
 
 `python -m exo_builder.viewer --model models/subject_walk_contact.osim --config full_bilateral`
-opens `http://127.0.0.1:8765/`: 3D on the left; on the right, the **Exo** tab (a
+(`--backend opensim` is the default and, for now, the only simulator) opens `http://127.0.0.1:8765/`: 3D on the left; on the right, the **Exo** tab (a
 form generated from the config: any new YAML key shows up by itself; the model
 rebuilds on every edit), **Pose** (sliders for the human coordinates, exo fitted
 automatically), **Motion** (loads a `.mot`, fits and animates it, with a plot per
@@ -391,7 +413,9 @@ Includes OpenSim API contracts (undocumented behaviours the package relies on;
 they pass on 4.5 and 4.6), building every preset with zero preload, physical
 responses (misalignment, nonlinear cuff, foot modes) and a dynamic test: with the
 human locked, the hanging exo settles and the total coupling force equals the exo
-weight (±3%).
+weight (±3%). `test_ir.py` runs the layout in a process where OpenSim cannot be
+imported and checks the IR and its OpenSim emission; `test_viewer_session.py`
+exercises the viewer session without a browser.
 
 ## Environment issues
 
@@ -414,7 +438,7 @@ PATH. HSL can still be used by pointing to its folder explicitly.
 
 ## OpenSim API pitfalls (verified)
 
-* Adding any component invalidates the System → `human.py` snapshots the pose first.
+* Adding any component invalidates the System → `opensim_backend/human.py` snapshots the pose first.
 * `safeDownCast(obj.clone())` leaves a dangling pointer → the interpreter aborts.
 * Duplicate coordinate names are accepted silently (the legacy `q_rz`/`q_ry` bug) → the builder checks.
 * `BushingForce.getRecordValues`: force/torque on the frame1 and frame2 bodies, in ground, torque about the **body origin**.
