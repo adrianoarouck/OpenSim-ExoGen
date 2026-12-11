@@ -25,8 +25,12 @@ function showError(err) {
 const renderer = new THREE.WebGLRenderer({ canvas: $("canvas"), antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 const scene3 = new THREE.Scene();
-const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-scene3.background = new THREE.Color(dark ? 0x14171c : 0xf4f5f7);
+// Theme: "auto" follows the system; "light" / "dark" are set on <html data-theme> and remembered.
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+const THEMES = ["auto", "light", "dark"];
+const themeChoice = () => document.documentElement.dataset.theme || "auto";
+const isDark = () => (themeChoice() === "auto" ? systemDark.matches : themeChoice() === "dark");
+scene3.background = new THREE.Color();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 50);
 camera.position.set(1.8, 1.3, 2.2);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -35,8 +39,26 @@ scene3.add(new THREE.HemisphereLight(0xffffff, 0x667085, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(2, 4, 3);
 scene3.add(sun);
-const grid = new THREE.GridHelper(4, 40, dark ? 0x3a4250 : 0xb8c0cc, dark ? 0x262b33 : 0xdde1e8);
-scene3.add(grid);
+let grid = null;
+function applyTheme() {
+  const dark = isDark();
+  $("theme").textContent = `Theme: ${themeChoice()}`;
+  scene3.background.set(dark ? 0x14171c : 0xf4f5f7);
+  if (grid) { scene3.remove(grid); grid.geometry.dispose(); grid.material.dispose(); }
+  grid = new THREE.GridHelper(4, 40, dark ? 0x3a4250 : 0xb8c0cc, dark ? 0x262b33 : 0xdde1e8);
+  scene3.add(grid);
+  if (state.loads) drawArrows(state.loads);  // labels have a themed background
+  if (typeof drawPlot === "function" && $("tab-motion").classList.contains("active")) drawPlot();
+}
+$("theme").onclick = () => {
+  const next = THEMES[(THEMES.indexOf(themeChoice()) + 1) % THEMES.length];
+  if (next === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("exoViewerTheme", next); } catch {}
+  applyTheme();
+};
+systemDark.addEventListener("change", () => { if (themeChoice() === "auto") applyTheme(); });
+applyTheme();
 const root = new THREE.Group();
 const arrows = new THREE.Group();
 scene3.add(root, arrows);
@@ -135,7 +157,7 @@ function label(text, pos, color = "#111") {
   ctx.font = "bold 28px system-ui";
   c.width = ctx.measureText(text).width + 16; c.height = 40;
   ctx.font = "bold 28px system-ui";
-  ctx.fillStyle = "rgba(255,255,255,0.85)"; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = isDark() ? "rgba(20,23,28,0.85)" : "rgba(255,255,255,0.85)"; ctx.fillRect(0, 0, c.width, c.height);
   ctx.fillStyle = color; ctx.fillText(text, 8, 29);
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
   sp.scale.set(c.width / c.height * 0.035, 0.035, 1);
@@ -146,6 +168,7 @@ function label(text, pos, color = "#111") {
 
 const AXIS_COLORS = [0xe5484d, 0x30a46c, 0x3e63dd];  // AP, longitudinal, ML
 function drawArrows(loads) {
+  state.loads = loads;
   arrows.clear();
   const mode = $("arrowMode").value, sign = $("arrowBody").value === "exo" ? -1 : 1;
   updateLegend(mode, sign);
@@ -158,7 +181,7 @@ function drawArrows(loads) {
     if (mag < 0.5) continue;
     if (mode === "resultant") {
       const t = Math.min(mag / 300, 1);
-      const color = new THREE.Color().setHSL(0.33 * (1 - t), 0.85, 0.45);
+      const color = new THREE.Color().setHSL(0.33 * (1 - t), 0.85, isDark() ? 0.6 : 0.45);
       arrows.add(forceArrow(origin, f, color, scale));
       const tail = origin.clone().addScaledVector(f.clone().normalize(), -Math.max(mag * scale, 0.025) - 0.03);
       arrows.add(label(`${mag.toFixed(0)} N`, tail, "#" + color.getHexString()));

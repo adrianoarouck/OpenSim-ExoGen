@@ -413,7 +413,8 @@ parameters of the model selected for it (e.g. `stiffness_cubic` with `nonlinear`
 show the resultant or the components in the cuff axes, and switch between the
 force on the human and the reaction on the exo. It saves YAML and exports the model
 (next to it, the resolved config as `.exo.yaml`). Three.js is loaded from jsdelivr
-(the browser needs internet access).
+(the browser needs internet access). The **Theme** button switches between auto
+(follows the system), light and dark; the choice is remembered by the browser.
 
 **Simulator (`--backend`).** The viewer builds, poses and analyses the model with one
 simulator, chosen when it starts; to switch, stop it and start it again with the

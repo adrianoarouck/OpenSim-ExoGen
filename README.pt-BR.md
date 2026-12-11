@@ -397,7 +397,8 @@ pads com `contact`). As setas de força têm a ponta no centro do cuff (onde a f
 aparecem por cima da malha, com o valor em N; dá para ver a resultante ou as
 componentes nos eixos do cuff, e alternar entre a força no humano e a reação no exo.
 Salva YAML e exporta o modelo (ao lado, a config resolvida como `.exo.yaml`).
-Three.js vem do jsdelivr (precisa de internet no navegador).
+Three.js vem do jsdelivr (precisa de internet no navegador). O botão **Theme** alterna
+entre auto (segue o sistema), claro e escuro; a escolha fica salva no navegador.
 
 **Simulador (`--backend`).** O visualizador constrói, posiciona e analisa o modelo com
 um simulador, escolhido ao iniciar; para trocar, pare e inicie de novo com o outro
