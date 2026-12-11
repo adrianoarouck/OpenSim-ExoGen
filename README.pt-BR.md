@@ -1,6 +1,6 @@
 # OpenSim-ExoGen
 
-Opensim model generator of human body with exoskeleton. Focused on parameters of the exoskeleton.
+Gerador de modelos humano + exoesqueleto para OpenSim e MuJoCo, com foco nos parâmetros do exoesqueleto.
 
 *Read in English: [README.md](README.md)*
 
@@ -58,16 +58,25 @@ só o backend MuJoCo fica disponível).
 | Pacote | Usado em | Testado com |
 |---|---|---|
 | Python | tudo | 3.11 (Windows, conda) e 3.13 (Linux) |
-| Bindings Python do [OpenSim](https://opensim.stanford.edu/) (`opensim`, inclui o Moco) | backend OpenSim, visualizador, Moco, `convert-human` | 4.6; os testes de contrato da API também passam na 4.5 |
+| Bindings Python do [OpenSim](https://opensim.stanford.edu/) (`opensim`, inclui o Moco) | backend OpenSim e seu visualizador, Moco, `convert-human`, exportar `.osim`, os testes | 4.6; os testes de contrato da API também passam na 4.5 |
 | numpy | tudo | 2.5.3 |
 | scipy | `fit` (cinemática do exo, `scipy.optimize`) | 1.18.1 |
 | PyYAML | ler/gravar configs do exo | 6.0.3 |
 | matplotlib | só `forces --plot` | 3.11.2 |
 | pytest | rodar os testes | 9.2.0 |
-| [MuJoCo](https://mujoco.org/) (`mujoco`, opcional) | o backend MuJoCo (`pip install -e ".[mujoco]"`) | 4.1.0; também verificado na 3.7.0 (mínima) |
+| [MuJoCo](https://mujoco.org/) (`mujoco`, opcional) | o backend MuJoCo e seu visualizador, exportar `.xml` (`pip install -e ".[mujoco]"`) | 4.1.0; também verificado na 3.7.0 (mínima) |
 
-As versões "testado com" são as da última rodada completa dos testes (123 testes, Linux,
-Python 3.13, wheel `opensim` 4.6 do PyPI). No Windows o projeto é desenvolvido num
+**De qual simulador você precisa?** Qualquer um dos dois basta para montar exos e
+vê-los no visualizador:
+
+| Você instala | Pode usar |
+|---|---|
+| OpenSim | tudo menos o backend MuJoCo: modelos `.osim`, `fit`, `forces`, visualizador, Moco, testes |
+| OpenSim + MuJoCo (recomendado) | tudo, inclusive exportar MJCF pelo visualizador OpenSim e converter seu próprio modelo humano para o MuJoCo |
+| Só MuJoCo | o backend MuJoCo no humano que vem no repositório (já convertido): `build --backend mujoco`, `forces MODELO.xml`, `viewer --backend mujoco`, exportar `.xml`. Não: modelos `.osim`, `fit`, Moco, `convert-human`, os testes (eles comparam com o OpenSim) |
+
+As versões "testado com" são as da última rodada completa dos testes (135 testes, Linux,
+Python 3.13, wheel `opensim` 4.6 do PyPI, `mujoco` 4.1.0). No Windows o projeto é desenvolvido num
 ambiente conda com OpenSim 4.6 e Python 3.11. O pacote declara `requires-python >= 3.9`
 e nenhum limite superior; a versão de referência é o OpenSim 4.6.
 
@@ -94,11 +103,19 @@ pip install -e ".[test]"                        # exo_builder + scipy, pyyaml, m
 (igual a `python -m exo_builder`). Instalar é opcional: todos os comandos abaixo também
 funcionam a partir da raiz do projeto sem isso, desde que as dependências existam.
 
+Para adicionar o MuJoCo ao mesmo ambiente (opcional, ver a tabela acima; o `mujoco`
+vem do PyPI, também dentro do conda):
+
+```bash
+pip install -e ".[test,mujoco]"
+```
+
 Conferindo a instalação:
 
 ```bash
 python -c "import exo_builder, opensim; print(opensim.GetVersionAndDate())"
-python -m pytest            # ~1-2 min
+python -c "import exo_builder, mujoco; print(mujoco.__version__)"     # se adicionou o MuJoCo
+python -m pytest            # ~1-2 min; os testes MuJoCo são pulados sem o mujoco
 ```
 
 No Windows, se houver outra instalação do OpenSim no `PATH` do sistema ou o Moco não
@@ -112,8 +129,24 @@ usam, em Linux x86_64 (Moco incluído):
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install opensim==4.6
-pip install -e ".[test]"
+pip install -e ".[test,mujoco]"                 # tire o ",mujoco" se não precisar do MuJoCo
 ```
+
+### Alternativa: só MuJoCo (qualquer sistema)
+
+O MuJoCo tem wheels no PyPI para Windows, macOS e Linux, então isto funciona sem conda:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate                      # Windows: .venv\Scripts\activate
+git clone https://github.com/adrianoarouck/OpenSim-ExoGen.git
+cd OpenSim-ExoGen
+pip install -e ".[mujoco]"
+python -m exo_builder build full_bilateral --backend mujoco -o subject_full_exo.xml
+```
+
+O que funciona assim está na tabela acima. Um comando que precisa do OpenSim para com
+uma mensagem dizendo isso (e o que usar no lugar).
 
 ### Regra de ouro
 
@@ -124,7 +157,9 @@ pip install -e ".[test]"
 ## Uso
 
 Rode os comandos abaixo a partir da raiz do projeto (os caminhos padrão apontam para
-`models/` e `data/`). `python -m exo_builder` e `exo-builder` são o mesmo comando.
+`models/` e `data/`). `python -m exo_builder` e `exo-builder` são o mesmo comando. O
+fluxo do OpenSim vem primeiro; o do MuJoCo está em
+[Começo rápido com MuJoCo](#começo-rápido-com-mujoco).
 
 ### Linha de comando
 
@@ -163,7 +198,55 @@ print(info["couplings"], info["warnings"])
 `build_exo` recebe o modelo humano (caminho ou `osim.Model`) e um nome de preset, um
 caminho de YAML ou um dict. As outras peças são
 `exo_builder.kinematics.fit_exo_to_motion` e
-`exo_builder.analysis.coupling_loads` / `coupling_loads_over_motion`.
+`exo_builder.analysis.coupling_loads` / `coupling_loads_over_motion`. O equivalente
+no MuJoCo (`exo_builder.build_mjcf`) está em [Backend MuJoCo](#backend-mujoco).
+
+### Começo rápido com MuJoCo
+
+```bash
+# 1. o exo no humano MuJoCo, em MJCF (+ a config resolvida, subject_full_exo.exo.yaml)
+python -m exo_builder build full_bilateral --backend mujoco -o subject_full_exo.xml
+# 2. ver no visualizador do próprio MuJoCo (no macOS: mjpython -m mujoco.viewer ...)
+python -m mujoco.viewer --mjcf=subject_full_exo.xml
+# 3. cargas nos acoplamentos ao longo de um movimento humano (o exo é ajustado a cada quadro)
+python -m exo_builder forces subject_full_exo.xml data/walking/MOCAP-IK/walking1.mot -o walking1_cuffs.sto --plot cuffs.png
+# 4. ou editar o exo de forma interativa, calculado pelo MuJoCo, e exportar .xml pela página
+python -m exo_builder.viewer --backend mujoco --config full_bilateral
+```
+
+O que o `.xml` contém, para usar no seu próprio código MuJoCo:
+
+* **Unidades e eixos**: SI, Z para cima (o OpenSim é Y para cima). Corpos, juntas e
+  coordenadas mantêm os nomes e valores do OpenSim, então
+  `data.joint("knee_angle_r").qpos` é o ângulo do joelho do OpenSim; cada junta do
+  OpenSim é um site com o mesmo nome.
+* **Keyframe `default`**: a pose padrão do humano (em pé) com o exo ajustado e todos os
+  acoplamentos com carga zero. Comece dele (`mujoco.mj_resetDataKeyframe(model, data, 0)`).
+  Como no `.osim`, essa pose tem `pelvis_ty` = 0,93 m, o que põe os pés 9 cm dentro do
+  chão: antes de simular com contato do pé, suba o `pelvis_ty` para cerca de 1,023 m
+  (pés no chão, o valor que o visualizador usa).
+* **Atuadores**: um motor por grau de liberdade atuado do exo, `tau_exo_<gdl>_<lado>`,
+  com `ctrlrange` [-1, 1] e `gear` = o `max_torque` do grau de liberdade (controle 1 =
+  torque máximo); o humano só tem os atuadores residuais da pelve do `.osim`
+  (`tau_pelvis_*`). Sem músculos: numa simulação livre o humano, sem controlador,
+  desaba, como um modelo OpenSim sem atuação. O visualizador do MuJoCo já começa
+  simulando: pause (espaço) e carregue o keyframe para ver o modelo parado.
+* **Acoplamentos**: cada cuff, cinto ou amarração é um corpo `<acoplamento>_bushing`
+  (ex.: `thigh_cuff_r_bushing`) cujas 6 juntas são a deflexão do bushing; a força
+  passiva delas é a carga no cuff. `exo_builder.mujoco_backend.analysis.coupling_loads`
+  transforma isso na mesma tabela do OpenSim (AP / axial / ML, no frame do cuff).
+* **Aparência**: o MJCF desenha os ossos como cápsulas simples (as malhas `.vtp` não
+  estão nele; o visualizador web mostra). As peças do exo são só visuais (sem colisão).
+
+Seu próprio modelo humano: converta o `.osim` uma vez, numa máquina com OpenSim, e
+passe o esqueleto para o `build` / visualizador (o modelo do repositório já vem
+convertido):
+
+```bash
+python -m exo_builder convert-human meu_sujeito.osim -o models/mujoco/meu_sujeito.skeleton.json
+python -m exo_builder build full_bilateral --backend mujoco --model models/mujoco/meu_sujeito.skeleton.json -o meu_sujeito_exo.xml
+python -m exo_builder.viewer --backend mujoco --model models/mujoco/meu_sujeito.skeleton.json
+```
 
 ### Visualizador
 
@@ -421,20 +504,16 @@ modelo original, com músculos; precisa do OpenSim) ou MuJoCo `.xml` (MJCF; prec
 `mujoco`, e também do OpenSim quando o visualizador roda no OpenSim, para converter o
 humano). Os dois backends escrevem o mesmo arquivo para a mesma config. A seção
 `mujoco` da aba Exo tem as configurações do MuJoCo (`timestep`, `integrator`,
-`bushing_body_mass`, `bushing_armature`, `weld_solref`, `weld_solimp`, ver
-[Backend MuJoCo](#backend-mujoco)); ela aparece quando dá para exportar MJCF.
+`bushing_body_mass`, `bushing_armature`, `weld_solref`, `weld_solimp`,
+`foot_contact_solref`, `foot_contact_solimp`, ver [Backend MuJoCo](#backend-mujoco));
+ela aparece quando dá para exportar MJCF.
 
 ## Backend MuJoCo
 
 As mesmas configs montam o mesmo exo no mesmo humano no MuJoCo (MJCF, Z para cima).
 O programa gera o modelo e o confere contra o OpenSim; simular fica com você
-(carregue o `.xml` no seu código MuJoCo e comece do keyframe `default`).
-
-```bash
-pip install -e ".[mujoco]"
-python -m exo_builder build full_bilateral --backend mujoco -o subject_full_exo.xml
-python -m exo_builder forces subject_full_exo.xml data/walking/MOCAP-IK/walking1.mot -o walking1_cuffs.sto
-```
+(carregue o `.xml` no seu código MuJoCo e comece do keyframe `default`). Comandos e o
+que o `.xml` contém: [Começo rápido com MuJoCo](#começo-rápido-com-mujoco). Em Python:
 
 ```python
 import exo_builder
@@ -553,7 +632,8 @@ próprio ambiente conda e depois ser juntado ao MJCF (corpos e frames já batem)
 python -m pytest
 ```
 
-Inclui contratos da API do OpenSim (comportamentos não documentados dos quais o
+Os testes precisam do OpenSim (a maioria deles, e todos os testes MuJoCo, comparam com
+ele); os testes MuJoCo são pulados quando o `mujoco` não está instalado. Inclui contratos da API do OpenSim (comportamentos não documentados dos quais o
 pacote depende; passam em 4.5 e 4.6), build de todos os presets com pré-carga zero,
 respostas físicas (desalinhamento, cuff não-linear, modos do pé) e um teste
 dinâmico: com o humano travado, o exo pendurado assenta e a força total nos

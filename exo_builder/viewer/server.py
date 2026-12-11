@@ -128,9 +128,16 @@ def main(argv=None):
     p.add_argument("--no-browser", action="store_true")
     args = p.parse_args(argv)
     print("preparing model ...", flush=True)
-    cls = session_class(args.backend)
-    cls.configure()
-    session = cls(args.model or DEFAULT_MODEL[args.backend], args.config)
+    try:
+        cls = session_class(args.backend)
+        cls.configure()
+        session = cls(args.model or DEFAULT_MODEL[args.backend], args.config)
+    except ModuleNotFoundError as e:
+        if e.name not in ("opensim", "mujoco"):
+            raise
+        other = "mujoco" if e.name == "opensim" else "opensim"
+        raise SystemExit(f"exo viewer: --backend {args.backend} needs {e.name}, which is not installed "
+                         f"(see README > Installation); or start with --backend {other}") from None
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(session))
     url = f"http://127.0.0.1:{args.port}/"
     print(f"exo viewer ({session.backend}) ready at {url}  (Ctrl+C to stop)", flush=True)
