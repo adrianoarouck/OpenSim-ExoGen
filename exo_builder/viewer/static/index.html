@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Exo Builder Viewer</title>
 <link rel="stylesheet" href="/static/style.css">
+<script>  // theme before the first paint (no light flash in dark mode)
+  try { const t = localStorage.getItem("exoViewerTheme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
+</script>
 <script type="importmap">
 { "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -36,7 +39,8 @@
   </section>
   <aside id="panel">
     <header>
-      <h1>Exo Builder</h1>
+      <h1>Exo Builder <span id="backend" class="badge" title="Simulator chosen when the viewer was started (--backend opensim|mujoco); restart the viewer to switch"></span>
+        <button id="theme" class="small" title="Colour theme: auto (follows the system), light or dark. Remembered by this browser."></button></h1>
       <div class="row">
         <select id="preset" title="Load preset"></select>
         <button id="loadPreset">Load</button>
@@ -46,8 +50,9 @@
         <button id="save">Save YAML</button>
       </div>
       <div class="row">
-        <input id="exportPath" value="human_with_exo.osim" title=".osim path">
-        <button id="export">Export .osim</button>
+        <input id="exportPath" value="human_with_exo.osim" title="Path of the exported model (human + exo); the resolved config is written next to it (.exo.yaml)">
+        <select id="exportFormat" title="Export format: OpenSim .osim or MuJoCo MJCF .xml (MuJoCo options: 'mujoco' section of the Exo tab)"></select>
+        <button id="export">Export</button>
       </div>
     </header>
     <nav id="tabs">

@@ -28,15 +28,20 @@ SIDE_PREFIX = {"r": "right", "l": "left"}
 class MarkerConventions:
     """Resolve logical marker keys ('right_knee') to the names used by a model."""
 
-    def __init__(self, model=None):
+    def __init__(self, model=None, names=None):
+        """``model``: an OpenSim model, or ``names``: the marker names of any model."""
         self.active_index = None
         self._names = set()
         if model is not None:
             self.detect_convention(model)
+        elif names is not None:
+            self.detect_convention(names=names)
 
-    def detect_convention(self, model):
-        ms = model.getMarkerSet()
-        self._names = {ms.get(i).getName() for i in range(ms.getSize())}
+    def detect_convention(self, model=None, names=None):
+        if model is not None:
+            ms = model.getMarkerSet()
+            names = [ms.get(i).getName() for i in range(ms.getSize())]
+        self._names = set(names)
         hits = [sum(1 for names in MAPPINGS.values() if names[k] in self._names) for k in range(2)]
         self.active_index = int(np.argmax(hits)) if max(hits) > 0 else None
         return self.active_index

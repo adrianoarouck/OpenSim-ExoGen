@@ -25,8 +25,12 @@ function showError(err) {
 const renderer = new THREE.WebGLRenderer({ canvas: $("canvas"), antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 const scene3 = new THREE.Scene();
-const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-scene3.background = new THREE.Color(dark ? 0x14171c : 0xf4f5f7);
+// Theme: "auto" follows the system; "light" / "dark" are set on <html data-theme> and remembered.
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+const THEMES = ["auto", "light", "dark"];
+const themeChoice = () => document.documentElement.dataset.theme || "auto";
+const isDark = () => (themeChoice() === "auto" ? systemDark.matches : themeChoice() === "dark");
+scene3.background = new THREE.Color();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 50);
 camera.position.set(1.8, 1.3, 2.2);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -35,8 +39,26 @@ scene3.add(new THREE.HemisphereLight(0xffffff, 0x667085, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(2, 4, 3);
 scene3.add(sun);
-const grid = new THREE.GridHelper(4, 40, dark ? 0x3a4250 : 0xb8c0cc, dark ? 0x262b33 : 0xdde1e8);
-scene3.add(grid);
+let grid = null;
+function applyTheme() {
+  const dark = isDark();
+  $("theme").textContent = `Theme: ${themeChoice()}`;
+  scene3.background.set(dark ? 0x14171c : 0xf4f5f7);
+  if (grid) { scene3.remove(grid); grid.geometry.dispose(); grid.material.dispose(); }
+  grid = new THREE.GridHelper(4, 40, dark ? 0x3a4250 : 0xb8c0cc, dark ? 0x262b33 : 0xdde1e8);
+  scene3.add(grid);
+  if (state.loads) drawArrows(state.loads);  // labels have a themed background
+  if (typeof drawPlot === "function" && $("tab-motion").classList.contains("active")) drawPlot();
+}
+$("theme").onclick = () => {
+  const next = THEMES[(THEMES.indexOf(themeChoice()) + 1) % THEMES.length];
+  if (next === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("exoViewerTheme", next); } catch {}
+  applyTheme();
+};
+systemDark.addEventListener("change", () => { if (themeChoice() === "auto") applyTheme(); });
+applyTheme();
 const root = new THREE.Group();
 const arrows = new THREE.Group();
 scene3.add(root, arrows);
@@ -135,7 +157,7 @@ function label(text, pos, color = "#111") {
   ctx.font = "bold 28px system-ui";
   c.width = ctx.measureText(text).width + 16; c.height = 40;
   ctx.font = "bold 28px system-ui";
-  ctx.fillStyle = "rgba(255,255,255,0.85)"; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = isDark() ? "rgba(20,23,28,0.85)" : "rgba(255,255,255,0.85)"; ctx.fillRect(0, 0, c.width, c.height);
   ctx.fillStyle = color; ctx.fillText(text, 8, 29);
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
   sp.scale.set(c.width / c.height * 0.035, 0.035, 1);
@@ -146,6 +168,7 @@ function label(text, pos, color = "#111") {
 
 const AXIS_COLORS = [0xe5484d, 0x30a46c, 0x3e63dd];  // AP, longitudinal, ML
 function drawArrows(loads) {
+  state.loads = loads;
   arrows.clear();
   const mode = $("arrowMode").value, sign = $("arrowBody").value === "exo" ? -1 : 1;
   updateLegend(mode, sign);
@@ -158,7 +181,7 @@ function drawArrows(loads) {
     if (mag < 0.5) continue;
     if (mode === "resultant") {
       const t = Math.min(mag / 300, 1);
-      const color = new THREE.Color().setHSL(0.33 * (1 - t), 0.85, 0.45);
+      const color = new THREE.Color().setHSL(0.33 * (1 - t), 0.85, isDark() ? 0.6 : 0.45);
       arrows.add(forceArrow(origin, f, color, scale));
       const tail = origin.clone().addScaledVector(f.clone().normalize(), -Math.max(mag * scale, 0.025) - 0.03);
       arrows.add(label(`${mag.toFixed(0)} N`, tail, "#" + color.getHexString()));
@@ -209,7 +232,7 @@ function fillExoCoords(exo) {
 }
 
 // ------------------------------------------------------------------ config form
-const ENUM_KEYS = { mode: "mode", model: "model", limits: "limits" };
+const ENUM_KEYS = { mode: "mode", model: "model", limits: "limits", integrator: "integrator" };
 let rebuildTimer = null;
 function scheduleRebuild() {
   clearTimeout(rebuildTimer);
@@ -317,9 +340,15 @@ function renderValue(obj, key, path, model) {
     const cuff = key === "model" && isCuffPath(path);
     // a new model shows other parameters: redraw the form
     const sel = input("select", v, key === "model" ? (nv) => { set(nv); renderForm(); } : set);
-    for (const o of state.meta.enums[cuff ? "cuff_model" : ENUM_KEYS[key]]) {
+    const options = state.meta.enums[cuff ? "cuff_model" : ENUM_KEYS[key]];
+    for (const o of options) {
       const opt = new Option(o, o, false, o === v);
       if (key === "model") opt.title = modelDoc(o);
+      sel.add(opt);
+    }
+    if (!options.includes(v)) {  // e.g. a preset with a model this backend does not support
+      const opt = new Option(`${v} (not supported by ${state.meta.backend})`, v, false, true);
+      opt.disabled = true;
       sel.add(opt);
     }
     const row = field(key, sel);
@@ -503,7 +532,10 @@ function renderForm() {
   form.append(renderValue(c, "sides", "sides"));
   form.append(renderSizeBox());
   updateSizeBox();
-  for (const k of ["segments", "joints", "pelvis_unit", "cuff_defaults", "appearance", "human", "overrides"]) {
+  // "mujoco": options of the MuJoCo model (used by the mujoco backend and by an MJCF export)
+  const mujoco = state.meta.backend === "mujoco" || exportSuffixes().includes(".xml");
+  for (const k of ["segments", "joints", "pelvis_unit", "cuff_defaults", "appearance", "human",
+                   ...(mujoco && c.mujoco ? ["mujoco"] : []), "overrides"]) {
     form.append(renderValue(c, k, k));
   }
   if (openPaths.size) form.querySelectorAll("details > summary").forEach((s) => {
@@ -625,9 +657,23 @@ $("save").onclick = async () => {
   try { const r = await api("/api/save", { path: $("savePath").value }); setStatus(`saved: ${r.written}`); }
   catch (e) { showError(e); }
 };
+const exportSuffixes = () => (state.meta.export_formats || []).map((f) => f.suffix);
+function setExportSuffix(suffix) {
+  const p = $("exportPath").value.trim() || "human_with_exo";
+  $("exportPath").value = p.replace(/(\.osim|\.xml)?$/i, suffix);
+}
+$("exportFormat").onchange = () => setExportSuffix($("exportFormat").value);
+$("exportPath").onchange = () => {  // a typed .osim / .xml picks the format
+  const m = /\.(osim|xml)$/i.exec($("exportPath").value);
+  if (m && exportSuffixes().includes(`.${m[1].toLowerCase()}`)) $("exportFormat").value = `.${m[1].toLowerCase()}`;
+};
 $("export").onclick = async () => {
   setStatus("exporting…");
-  try { const r = await api("/api/export", { path: $("exportPath").value }); setStatus(`exported: ${r.written}`); }
+  setExportSuffix($("exportFormat").value);
+  try {
+    const r = await api("/api/export", { path: $("exportPath").value });
+    setStatus(`exported: ${r.written}` + (r.warnings && r.warnings.length ? ` (${r.warnings.length} warnings)` : ""));
+  }
   catch (e) { showError(e); setStatus("error"); }
 };
 document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
@@ -643,6 +689,11 @@ document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => {
     state.meta = await api("/api/meta");
     for (const p of state.meta.presets) $("preset").add(new Option(p, p));
     for (const p of state.meta.poses) $("namedPose").add(new Option(POSE_LABELS[p] || p, p));
+    $("backend").textContent = state.meta.backend;
+    document.title = `Exo Builder Viewer (${state.meta.backend})`;
+    for (const f of state.meta.export_formats || []) $("exportFormat").add(new Option(f.label, f.suffix));
+    if (!exportSuffixes().length) { $("export").disabled = true; $("exportFormat").disabled = true; }
+    else setExportSuffix(exportSuffixes()[0]);
     const scene = await api("/api/scene");
     state.config = scene.config;
     $("preset").value = state.config.name;

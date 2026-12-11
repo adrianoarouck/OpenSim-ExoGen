@@ -1,30 +1,19 @@
-"""Small numpy <-> OpenSim helpers and rigid-body mass properties.
+"""Rotations, frames and rigid-body mass properties (numpy only, no simulator imports).
 
-Everything here was checked against OpenSim 4.5 and 4.6 (see
-tests/test_api_contract.py); prefer these helpers over ad-hoc conversions.
+The numpy <-> OpenSim helpers (vec3, to_np, rot_to_np, transform_np,
+offset_frame, osim_inertia) live in opensim_backend/geometry.py and are still
+importable from here.
 """
 import numpy as np
-import opensim as osim
+
+_OPENSIM_HELPERS = ("vec3", "to_np", "rot_to_np", "transform_np", "offset_frame", "osim_inertia")
 
 
-def vec3(v):
-    return osim.Vec3(float(v[0]), float(v[1]), float(v[2]))
-
-
-def to_np(v):
-    """Vec3 / Vec6 / Vector -> 1D numpy array."""
-    n = v.size() if hasattr(v, "size") else 3
-    return np.array([v.get(i) for i in range(n)])
-
-
-def rot_to_np(R):
-    return np.array([[R.get(i, j) for j in range(3)] for i in range(3)])
-
-
-def transform_np(frame, state):
-    """(R, p) of a frame in ground as numpy arrays."""
-    T = frame.getTransformInGround(state)
-    return rot_to_np(T.R()), to_np(T.p())
+def __getattr__(name):  # backwards compatible: exo_builder.geometry.vec3 etc.
+    if name in _OPENSIM_HELPERS:
+        from .opensim_backend import geometry
+        return getattr(geometry, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def body_xyz_angles(R):
@@ -66,17 +55,6 @@ def frame_from_y(y_axis, x_hint):
     x = unit(x)
     z = np.cross(x, y)
     return np.column_stack([x, y, z])
-
-
-def offset_frame(name, parent, p_local, R_local=None):
-    """PhysicalOffsetFrame on ``parent`` (not yet added to anything)."""
-    frame = osim.PhysicalOffsetFrame()
-    frame.setName(name)
-    frame.setParentFrame(parent)
-    frame.set_translation(vec3(p_local))
-    if R_local is not None:
-        frame.set_orientation(vec3(body_xyz_angles(R_local)))
-    return frame
 
 
 def complete_basis(axes):
@@ -132,8 +110,3 @@ def combine(parts):
         d = np.asarray(ci) - com
         I += Ii + mi * (np.dot(d, d) * np.eye(3) - np.outer(d, d))
     return m, com, I
-
-
-def osim_inertia(I):
-    return osim.Inertia(float(I[0, 0]), float(I[1, 1]), float(I[2, 2]),
-                        float(I[0, 1]), float(I[0, 2]), float(I[1, 2]))

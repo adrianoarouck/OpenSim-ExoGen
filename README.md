@@ -4,24 +4,52 @@ Opensim model generator of human body with exoskeleton. Focused on parameters of
 
 *Leia em português: [README.pt-BR.md](README.pt-BR.md)*
 
-## exo_builder — configurable exoskeleton for OpenSim models
+## exo_builder — configurable exoskeleton for OpenSim and MuJoCo models
 
-Adds an exoskeleton (direct joint actuation) around an OpenSim human model from a
-YAML file, models the human–exo interface (cuffs, pelvic belt, foot binding,
+Adds an exoskeleton (direct joint actuation) around a human model from a YAML file
+(OpenSim `.osim`, or MuJoCo MJCF with the same human and the same exo; see
+[MuJoCo backend](#mujoco-backend)), models the human–exo interface (cuffs, pelvic belt, foot binding,
 ground contact) and computes the interaction forces.
 
 ## Layout
 
 ```
-exo_builder/        package (config, builder, interaction, analysis, kinematics, CLI)
+exo_builder/        package (config, layout, IR, CLI); see "Architecture" below
+  opensim_backend/  OpenSim adapter, emitter, analysis and exo kinematics fit
+  mujoco_backend/   MuJoCo human (converted skeleton), MJCF emitter, analysis and fit
   presets/          ready-made exos in YAML
   viewer/           web viewer
 examples/           moco_track_exo.py (MocoTrack with an exo)
 tests/              pytest
 models/             subject_walk_contact.osim (base human model) + Geometry/ (.vtp meshes)
+  mujoco/           the same human converted for MuJoCo (.skeleton.json + human-only .xml)
 data/walking/       gait data: MARKERS (.trc), MOCAP-IK (.mot), FORCE-MOT, SETUP-ID, SO-results
 legacy/             scripts, models, setups and outputs of the old workflow (see legacy/README.md)
 ```
+
+### Architecture
+
+The generator is split so that each simulator only needs its own adapter, emitter
+and analysis (OpenSim and MuJoCo today):
+
+```
+human model --backend human adapter--> HumanSnapshot --landmarks.py--> Landmarks
+config + Landmarks --layout.py + interaction.py--> ExoIR (ir.py)
+ExoIR --backend emitter--> simulator model (opensim_backend/emitter.py -> .osim,
+                                           mujoco_backend/emitter.py -> MJCF)
+```
+
+`ir.py`, `landmarks.py`, `layout.py`, `interaction.py`, `config.py`, `geometry.py`
+and `analysis.py` (common load format, summaries, plots) do not import OpenSim
+(`tests/test_ir.py` checks this). The IR is a list of bodies, frames, shapes,
+joints, coordinate forces, bushings, welds and contacts in the human model's
+ground frame and body frames, in SI units. `opensim_backend/` holds everything
+that talks to OpenSim; the old module paths (`exo_builder.analysis`,
+`exo_builder.kinematics`, `exo_builder.human`, ...) still work. The viewer talks to
+a `Session` interface (`viewer/session.py`, with the JSON contract of the page);
+`viewer/opensim_session.py` and `viewer/mujoco_session.py` implement it and
+`--backend` chooses one at startup. `import exo_builder` works without OpenSim (then
+only the MuJoCo backend is available).
 
 ## Installation
 
@@ -30,14 +58,15 @@ legacy/             scripts, models, setups and outputs of the old workflow (see
 | Package | Needed for | Tested with |
 |---|---|---|
 | Python | everything | 3.11 (Windows, conda) and 3.13 (Linux) |
-| [OpenSim](https://opensim.stanford.edu/) Python bindings (`opensim`, includes Moco) | everything | 4.6; the API contract tests also pass on 4.5 |
+| [OpenSim](https://opensim.stanford.edu/) Python bindings (`opensim`, includes Moco) | the OpenSim backend, viewer, Moco, `convert-human` | 4.6; the API contract tests also pass on 4.5 |
 | numpy | everything | 2.5.3 |
 | scipy | `fit` (exo kinematics, `scipy.optimize`) | 1.18.1 |
 | PyYAML | reading/writing exo configs | 6.0.3 |
 | matplotlib | `forces --plot` only | 3.11.2 |
 | pytest | running the tests | 9.2.0 |
+| [MuJoCo](https://mujoco.org/) (`mujoco`, optional) | the MuJoCo backend (`pip install -e ".[mujoco]"`) | 4.1.0; also checked on 3.7.0 (minimum) |
 
-The "tested with" versions are the ones of the last full test run (66 tests, Linux,
+The "tested with" versions are the ones of the last full test run (123 tests, Linux,
 Python 3.13, `opensim` 4.6 wheel from PyPI). On Windows the project is developed in a
 conda environment with OpenSim 4.6 and Python 3.11. The package declares
 `requires-python >= 3.9` and no upper bounds; OpenSim 4.6 is the reference version.
@@ -112,6 +141,9 @@ python -m exo_builder forces subject_hip_exo.osim walking1_exo.mot -o walking1_c
 | `build CONFIG --model HUMAN.osim -o OUT.osim` | adds the exo described by `CONFIG` (preset name or YAML path) to the human model | `--name` model name, `--info FILE.json` build info (couplings, warnings) |
 | `fit MODEL.osim MOTION.mot -o OUT.mot` | exo coordinates for a human motion (IK result), see [Exo kinematics](#exo-kinematics-from-human-kinematics) | `--step N` use every N-th frame |
 | `forces MODEL.osim MOTION.mot -o OUT.sto` | cuff/belt/binding loads along a motion that has human **and** exo coordinates (e.g. from `fit`) | `--plot FILE.png`, `--no-speeds` ignore damping |
+| `build CONFIG --backend mujoco -o OUT.xml` | the same exo on the MuJoCo human, as MJCF | `--model SKELETON.json` (default: the bundled converted model), `--name`, `--info` |
+| `forces MODEL.xml MOTION.mot -o OUT.sto` | MuJoCo: fits the exo to each frame of a **human** motion, then the loads, with damping from finite-difference speeds like the OpenSim one | `--no-speeds` (elastic only), `--step N` (speeds over the used frames: 1 matches OpenSim best), `--plot` |
+| `convert-human HUMAN.osim -o OUT.skeleton.json` | one-time conversion of a human `.osim` for the MuJoCo backend (needs OpenSim; also writes a human-only `.xml`) | |
 
 A typical workflow: copy a preset (or
 [full_bilateral.yaml](exo_builder/presets/full_bilateral.yaml), the commented
@@ -138,10 +170,12 @@ path or a dict. The other building blocks are
 
 ```bash
 python -m exo_builder.viewer --model models/subject_walk_contact.osim --config full_bilateral
+python -m exo_builder.viewer --backend mujoco --config full_bilateral   # same page, MuJoCo model
 ```
 
-Opens `http://127.0.0.1:8765/` in the browser. Options: `--port`, `--no-browser`. See
-[Viewer](#viewer-1).
+Opens `http://127.0.0.1:8765/` in the browser. Options: `--backend opensim|mujoco`
+(chosen at startup; restart the viewer to switch), `--model`, `--port`,
+`--no-browser`. See [Viewer](#viewer-1).
 
 ### Moco example
 
@@ -377,9 +411,152 @@ parameters of the model selected for it (e.g. `stiffness_cubic` with `nonlinear`
 `ring`, `sliding`; the pads with `contact`). Force arrows have their tip at the cuff centre
 (where the force acts), are drawn on top of the meshes and labelled in N; you can
 show the resultant or the components in the cuff axes, and switch between the
-force on the human and the reaction on the exo. It saves YAML and exports `.osim`
-(built on the original model, with muscles). Three.js is loaded from jsdelivr (the
-browser needs internet access).
+force on the human and the reaction on the exo. It saves YAML and exports the model
+(next to it, the resolved config as `.exo.yaml`). Three.js is loaded from jsdelivr
+(the browser needs internet access). The **Theme** button switches between auto
+(follows the system), light and dark; the choice is remembered by the browser.
+
+**Simulator (`--backend`).** The viewer builds, poses and analyses the model with one
+simulator, chosen when it starts; to switch, stop it and start it again with the
+other `--backend`. The page is the same for both.
+
+* `opensim` (default): builds on a muscle-free copy of the `--model` `.osim`.
+* `mujoco`: builds the MJCF on the converted human (`--model` may be a skeleton JSON,
+  or an `.osim` that has a converted copy in `<its folder>/mujoco/`, or any `.osim` when
+  OpenSim is installed to convert it; default: the bundled model). Needs `mujoco`,
+  not OpenSim. Poses, autofit, feet on the floor, forces and motions give the same
+  numbers as OpenSim (named poses within 0.05 N; motions converge to the OpenSim
+  loads as the step gets smaller, as both use finite-difference speeds for the
+  damping). The Exo tab only offers what the MuJoCo backend models (no `sliding` /
+  `contact` cuffs, no `plate_contact` foot); a preset that uses them is reported and
+  not built.
+
+**Export.** A format menu next to Export: OpenSim `.osim` (built on the original model,
+with muscles; needs OpenSim) or MuJoCo `.xml` (MJCF; needs `mujoco`, and OpenSim too
+when the viewer runs on OpenSim, to convert the human). Both backends write the same
+file for the same config. The `mujoco` section of the Exo tab holds the MuJoCo
+settings (`timestep`, `integrator`, `bushing_body_mass`, `bushing_armature`,
+`weld_solref`, `weld_solimp`, see [MuJoCo backend](#mujoco-backend)); it is shown when
+an MJCF can be exported.
+
+## MuJoCo backend
+
+The same configs build the same exo on the same human in MuJoCo (MJCF, Z up). The
+program generates the model and checks it against OpenSim; simulating it is up to
+you (load the `.xml` in your own MuJoCo code, start from the keyframe `default`).
+
+```bash
+pip install -e ".[mujoco]"
+python -m exo_builder build full_bilateral --backend mujoco -o subject_full_exo.xml
+python -m exo_builder forces subject_full_exo.xml data/walking/MOCAP-IK/walking1.mot -o walking1_cuffs.sto
+```
+
+```python
+import exo_builder
+import mujoco
+from exo_builder.mujoco_backend import analysis
+b = exo_builder.build_mjcf(None, "full_bilateral")   # None = bundled converted human
+b.save("subject_full_exo.xml")                       # b.model: compiled MjModel, b.info as in OpenSim
+data = mujoco.MjData(b.model)
+analysis.set_pose(b.model, data, {"hip_flexion_r": 1.0, "knee_angle_r": 1.2})  # OpenSim names, rad / m
+analysis.ExoFitter(b.model).fit(data)                # same energy fit as the OpenSim one
+loads = analysis.coupling_loads(b.model, data)       # same keys/frames as the OpenSim analysis
+```
+
+**Human.** `convert-human` reads the `.osim` once (OpenSim needed only for this step)
+and writes `models/mujoco/subject_walk_contact.skeleton.json`: bodies (mass, centre of
+mass, inertia), joints, coordinates, contact spheres, floor, markers, coordinate
+actuators and the visual meshes (`.vtp` files and their frames, drawn by the viewer;
+the MJCF itself shows simple bone capsules). Muscles are dropped (see below). `human.size` is applied in MuJoCo with
+OpenSim's `Model.scale` rules (same factors, inertia scaling and mass
+distribution), so a scaled MuJoCo human matches the scaled OpenSim one. Bodies keep
+their OpenSim names and frames; each OpenSim joint is a site with the same name
+(`human.joints` in the config refers to them); coordinates keep their names and
+units, so `qpos` of `knee_angle_r` is the OpenSim value. Functions of a coordinate
+(walker knee, patella) are joints tied to it by a quartic joint equality (fit error
+< 1e-5 for the knee; ~1.5° for the patella orientation, which carries no exo).
+
+**Exo.** Element mapping:
+
+| IR | MJCF |
+|---|---|
+| exo body, frame, shape | body (explicit inertia), site, visual geom (no collision) |
+| custom joint / 6-DOF root | slides along the parent-frame axes, then hinges in axis order (= OpenSim `CustomJoint`) |
+| actuator | motor, `gear` = max torque, `ctrlrange` [-1, 1] |
+| passive spring/damper | joint stiffness / springref / damping |
+| soft limit | fixed tendon with a dead-band spring outside the range (no 2° smoothing, no out-of-range damping) |
+| bushing (cuff, belt, binding) | **link body** on the human frame with 3 slides + 3 hinges (X-Y-Z), each with the bushing stiffness (cubic term via the joint stiffness polynomial) and damping, welded to the exo frame. The joint values are exactly OpenSim's bushing deflection, so the forces are the same |
+| ring cuff | the ring body's own 6 joints are the tissue bushing; the strap is a link body |
+| weld | site weld equality |
+
+Not in v1 (refused with a clear message): `sliding` and `contact` cuffs, the
+`plate_contact` foot, custom bushing `expressions`. Use OpenSim for these.
+
+**MuJoCo-only settings** (`mujoco:` in the config, ignored by OpenSim; see the
+tooltips in `config.PARAM_DOCS`): `timestep` (0.5 ms), `integrator`
+(`implicitfast`), `bushing_body_mass` (0.1 kg: the link body is a slice of the exo
+part it is welded to, so the exo mass, centre of mass and inertia do not change),
+`bushing_armature` (1e-4 kg·m² on the link hinges, keeps stiff damped straps
+stable), `weld_solref` / `weld_solimp` (nearly rigid welds: errors of micrometres),
+`foot_contact_solref` / `foot_contact_solimp` (foot contacts, below).
+
+**Contacts.** In MuJoCo a contact comes from geometry: every pair of geoms allowed to
+collide (`contype` / `conaffinity`) makes a soft constraint whose force follows
+`solref` / `solimp` (time constant, damping ratio, impedance), with one friction
+coefficient. In the MJCF only the human's foot contact spheres (heel, metatarsals,
+hallux: the same spheres, radii and places as OpenSim) collide, and only with the
+floor plane; spheres among themselves, the bone capsules and every exo part are
+visual only, so the exo touches neither the human nor the floor (it is held by the
+couplings alone). Friction is OpenSim's static coefficient (0.8, also set on the floor,
+since MuJoCo uses the larger of the pair). The OpenSim law
+(`SmoothSphereHalfSpaceForce`: Hertz stiffness 1e6, Hunt-Crossley dissipation 2 s/m,
+dynamic and viscous friction) **cannot be carried over 1:1**: MuJoCo's contact
+stiffness is per unit effective mass, not a force law. The spheres therefore use
+MuJoCo's own defaults, written in the config as `mujoco.foot_contact_solref` [0.02, 1]
+and `foot_contact_solimp` [0.9, 0.95, 0.001]: a loaded sphere sinks about 0.4 mm
+whatever its load, against 2 to 25 mm (load-dependent) in OpenSim, so MuJoCo feet are
+much stiffer. Nothing this program computes depends on it (poses, fits and coupling
+loads are static); it matters only if you simulate walking with foot contact in
+MuJoCo, where you should tune these two values for your use.
+
+**What the MuJoCo backend does not have (yet)** compared with OpenSim:
+
+| Missing in MuJoCo | Now | Possible route |
+|---|---|---|
+| `sliding` and `contact` cuffs, `plate_contact` foot, custom bushing `expressions` | refused with a message listing each item; hidden in the MuJoCo viewer | `sliding`: slide joint along the bone + twist hinge with `frictionloss` (native Coulomb friction); `contact` / `plate_contact`: real geometry (pads against limb capsules, plate box against the floor) |
+| Muscles | MJCF has the skeleton and coordinate actuators only | MyoConverter on a Linux machine (see below) |
+| Foot contact law | MuJoCo soft contacts with default parameters, much stiffer than OpenSim (see Contacts) | calibrate `foot_contact_solref` / `solimp` against OpenSim walking |
+| Moco example | OpenSim only | no direct-collocation equivalent in MuJoCo |
+| `fit` command | `.osim` only (MuJoCo's `forces` and viewer fit internally) | write the MuJoCo fit to a `.mot` if needed |
+| Soft limits of the exo joints | dead-band spring, no 2° smoothing and no out-of-range damping | tendon damping |
+| Patella | follows the knee through a quartic fit, ~1.5° off (carries no exo) | higher-order fit |
+| Forward dynamics | checked only with the human locked (hanging exo settles, ±1–2%); walking with contact and forward simulation not validated (plan levels 6–7) | validation against OpenSim forward runs |
+
+**Validation** (`tests/test_mujoco.py`, skipped without `mujoco`):
+
+* the converted human gives the same exo layout (IR) as OpenSim (< 1e-4), also
+  for the scaled presets; body poses match OpenSim along random poses (< 0.2 mm,
+  < 0.05° except the patella);
+* cuff, belt and binding loads at the viewer's named poses (standing, sitting,
+  squat, half squat, step up) match OpenSim for the 5/50/95% presets and the
+  linear, nonlinear and ring models, with the same exo pose and with each
+  simulator's own fit (within 1% or 0.5 N);
+* loads along `walking1.mot` match the OpenSim `fit` + `forces` pipeline: elastic only
+  (`--no-speeds`) within 1% or 0.5 N, and with damping (the default of both; damping
+  adds up to 87 N here) within 2.2 N of a 151 N peak at full frame rate (both use
+  finite-difference speeds, so the gap grows with `--step`);
+* foot contacts: only the foot spheres and the floor collide, with the configured
+  `solref` / `solimp` and OpenSim's friction;
+* the MJCF itself: with the human locked, the hanging exo settles with the
+  couplings carrying its weight (±1%) and welds within 0.1 mm; a dynamic settle
+  ends at the static fit (±2%).
+
+**Muscles** are not converted yet. The planned route is MyoConverter (muscle
+paths and parameters optimised against OpenSim). Its pinned environment (Python
+3.10, OpenSim 4.4.1, MuJoCo 2.3.7) is not available in the automated test
+environment, and with current versions its first step loops on the foot weld
+joints of `subject_walk_contact.osim`; it has to be run on a Linux machine with its
+own conda environment, then merged into the MJCF (bodies and frames already match).
 
 ## Tests
 
@@ -391,7 +568,11 @@ Includes OpenSim API contracts (undocumented behaviours the package relies on;
 they pass on 4.5 and 4.6), building every preset with zero preload, physical
 responses (misalignment, nonlinear cuff, foot modes) and a dynamic test: with the
 human locked, the hanging exo settles and the total coupling force equals the exo
-weight (±3%).
+weight (±3%). `test_ir.py` runs the layout in a process where OpenSim cannot be
+imported and checks the IR and its OpenSim emission; `test_viewer_session.py`
+exercises both viewer sessions without a browser (the MuJoCo one against the OpenSim
+one: scene, named poses, motion loads, exports). `test_mujoco.py` checks the MuJoCo
+backend against OpenSim (see [MuJoCo backend](#mujoco-backend)).
 
 ## Environment issues
 
@@ -414,10 +595,11 @@ PATH. HSL can still be used by pointing to its folder explicitly.
 
 ## OpenSim API pitfalls (verified)
 
-* Adding any component invalidates the System → `human.py` snapshots the pose first.
+* Adding any component invalidates the System → `opensim_backend/human.py` snapshots the pose first.
 * `safeDownCast(obj.clone())` leaves a dangling pointer → the interpreter aborts.
 * Duplicate coordinate names are accepted silently (the legacy `q_rz`/`q_ry` bug) → the builder checks.
 * `BushingForce.getRecordValues`: force/torque on the frame1 and frame2 bodies, in ground, torque about the **body origin**.
+* `ExpressionBasedBushingForce.getRecordValues`: same layout, but the torque is about the **frame origins** (frame1 / frame2). Until this version the analysis shifted it as if it were about the body origin, so the cuff moments of `nonlinear` couplings were off by r × F.
 * `FreeJoint`: speeds ≠ coordinate derivatives and Moco rejects it → roots use a 6-DOF `CustomJoint`.
 * `CustomJoint` coordinates only exist after `model.addJoint`.
 
