@@ -84,6 +84,23 @@ def test_pure_modules_do_not_import_opensim(tmp_path):
     _run_without_opensim("print('ok')", tmp_path)
 
 
+def test_cli_and_viewer_say_opensim_is_missing(tmp_path):
+    """Without OpenSim, the OpenSim commands stop with a hint instead of a traceback."""
+    _run_without_opensim("""
+from exo_builder.cli import main
+from exo_builder.viewer.server import main as viewer
+for run, args, hint in ((main, ["build", "hip_bilateral", "-o", "x.osim"], "--backend mujoco"),
+                        (viewer, ["--no-browser"], "--backend mujoco")):
+    try:
+        run(args)
+    except SystemExit as e:
+        assert "OpenSim" in str(e) or "opensim" in str(e), e
+        assert hint in str(e), e
+    else:
+        raise AssertionError(args)
+""", tmp_path)
+
+
 def test_layout_runs_without_opensim(model_path, tmp_path):
     """Same snapshot + config -> the same IR, with or without OpenSim in the process."""
     inputs = {}

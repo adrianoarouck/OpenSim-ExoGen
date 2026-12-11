@@ -1,6 +1,6 @@
 # OpenSim-ExoGen
 
-Opensim model generator of human body with exoskeleton. Focused on parameters of the exoskeleton.
+Generator of human + exoskeleton models for OpenSim and MuJoCo, focused on the exoskeleton's parameters.
 
 *Leia em português: [README.pt-BR.md](README.pt-BR.md)*
 
@@ -58,16 +58,25 @@ only the MuJoCo backend is available).
 | Package | Needed for | Tested with |
 |---|---|---|
 | Python | everything | 3.11 (Windows, conda) and 3.13 (Linux) |
-| [OpenSim](https://opensim.stanford.edu/) Python bindings (`opensim`, includes Moco) | the OpenSim backend, viewer, Moco, `convert-human` | 4.6; the API contract tests also pass on 4.5 |
+| [OpenSim](https://opensim.stanford.edu/) Python bindings (`opensim`, includes Moco) | the OpenSim backend and its viewer, Moco, `convert-human`, `.osim` export, the tests | 4.6; the API contract tests also pass on 4.5 |
 | numpy | everything | 2.5.3 |
 | scipy | `fit` (exo kinematics, `scipy.optimize`) | 1.18.1 |
 | PyYAML | reading/writing exo configs | 6.0.3 |
 | matplotlib | `forces --plot` only | 3.11.2 |
 | pytest | running the tests | 9.2.0 |
-| [MuJoCo](https://mujoco.org/) (`mujoco`, optional) | the MuJoCo backend (`pip install -e ".[mujoco]"`) | 4.1.0; also checked on 3.7.0 (minimum) |
+| [MuJoCo](https://mujoco.org/) (`mujoco`, optional) | the MuJoCo backend and its viewer, `.xml` export (`pip install -e ".[mujoco]"`) | 4.1.0; also checked on 3.7.0 (minimum) |
 
-The "tested with" versions are the ones of the last full test run (123 tests, Linux,
-Python 3.13, `opensim` 4.6 wheel from PyPI). On Windows the project is developed in a
+**Which simulator do you need?** Either one is enough to build exos and see them in the
+viewer:
+
+| You install | You can use |
+|---|---|
+| OpenSim | everything except the MuJoCo backend: `.osim` models, `fit`, `forces`, viewer, Moco, tests |
+| OpenSim + MuJoCo (recommended) | everything, including exporting MJCF from the OpenSim viewer and converting your own human model for MuJoCo |
+| MuJoCo only | the MuJoCo backend on the bundled (already converted) human: `build --backend mujoco`, `forces MODEL.xml`, `viewer --backend mujoco`, `.xml` export. Not: `.osim` models, `fit`, Moco, `convert-human`, the tests (they compare with OpenSim) |
+
+The "tested with" versions are the ones of the last full test run (135 tests, Linux,
+Python 3.13, `opensim` 4.6 wheel from PyPI, `mujoco` 4.1.0). On Windows the project is developed in a
 conda environment with OpenSim 4.6 and Python 3.11. The package declares
 `requires-python >= 3.9` and no upper bounds; OpenSim 4.6 is the reference version.
 
@@ -94,11 +103,19 @@ pip install -e ".[test]"                        # exo_builder + scipy, pyyaml, m
 command (same as `python -m exo_builder`). Installing is optional: every command below
 also works from the project root without it, as long as the dependencies are present.
 
+Add MuJoCo to the same environment (optional, see the table above; `mujoco` comes
+from PyPI, also inside conda):
+
+```bash
+pip install -e ".[test,mujoco]"
+```
+
 Check the installation:
 
 ```bash
 python -c "import exo_builder, opensim; print(opensim.GetVersionAndDate())"
-python -m pytest            # ~1-2 min
+python -c "import exo_builder, mujoco; print(mujoco.__version__)"     # if you added MuJoCo
+python -m pytest            # ~1-2 min; the MuJoCo tests are skipped without mujoco
 ```
 
 On Windows, if another OpenSim install is on the system `PATH` or Moco fails to find
@@ -112,8 +129,24 @@ on Linux x86_64 (Moco included):
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install opensim==4.6
-pip install -e ".[test]"
+pip install -e ".[test,mujoco]"                 # drop ",mujoco" if you do not need MuJoCo
 ```
+
+### Alternative: MuJoCo only (any OS)
+
+MuJoCo has wheels on PyPI for Windows, macOS and Linux, so this works without conda:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate                      # Windows: .venv\Scripts\activate
+git clone https://github.com/adrianoarouck/OpenSim-ExoGen.git
+cd OpenSim-ExoGen
+pip install -e ".[mujoco]"
+python -m exo_builder build full_bilateral --backend mujoco -o subject_full_exo.xml
+```
+
+What works this way is in the table above. A command that needs OpenSim stops with a
+message saying so (and what to use instead).
 
 ### Golden rule
 
@@ -124,7 +157,8 @@ pip install -e ".[test]"
 ## Usage
 
 Run the commands below from the project root (the default paths point to `models/`
-and `data/`). `python -m exo_builder` and `exo-builder` are the same command.
+and `data/`). `python -m exo_builder` and `exo-builder` are the same command. The
+OpenSim workflow comes first; [MuJoCo quick start](#mujoco-quick-start) has the MuJoCo one.
 
 ### Command line
 
@@ -164,7 +198,53 @@ print(info["couplings"], info["warnings"])
 `build_exo` accepts a human model (path or `osim.Model`) and a preset name, a YAML
 path or a dict. The other building blocks are
 `exo_builder.kinematics.fit_exo_to_motion` and
-`exo_builder.analysis.coupling_loads` / `coupling_loads_over_motion`.
+`exo_builder.analysis.coupling_loads` / `coupling_loads_over_motion`. The MuJoCo
+equivalent (`exo_builder.build_mjcf`) is in [MuJoCo backend](#mujoco-backend).
+
+### MuJoCo quick start
+
+```bash
+# 1. the exo on the MuJoCo human, as MJCF (+ the resolved config, subject_full_exo.exo.yaml)
+python -m exo_builder build full_bilateral --backend mujoco -o subject_full_exo.xml
+# 2. look at it in MuJoCo's own viewer (on macOS: mjpython -m mujoco.viewer ...)
+python -m mujoco.viewer --mjcf=subject_full_exo.xml
+# 3. coupling loads along a human motion (the exo is fitted to each frame)
+python -m exo_builder forces subject_full_exo.xml data/walking/MOCAP-IK/walking1.mot -o walking1_cuffs.sto --plot cuffs.png
+# 4. or edit the exo interactively, computed by MuJoCo, and export .xml from the page
+python -m exo_builder.viewer --backend mujoco --config full_bilateral
+```
+
+What the `.xml` holds, for using it in your own MuJoCo code:
+
+* **Units and axes**: SI, Z up (OpenSim is Y up). Bodies, joints and coordinates keep
+  their OpenSim names and values, so `data.joint("knee_angle_r").qpos` is the OpenSim
+  knee angle; each OpenSim joint is a site with the same name.
+* **Keyframe `default`**: the human's default pose (standing) with the exo fitted, every
+  coupling at zero load. Start from it (`mujoco.mj_resetDataKeyframe(model, data, 0)`).
+  As in the `.osim`, that pose has `pelvis_ty` = 0.93 m, which puts the feet 9 cm into
+  the floor: before simulating with foot contact, raise `pelvis_ty` to about 1.023 m
+  (feet on the floor, the value the viewer uses).
+* **Actuators**: one motor per actuated exo DOF, `tau_exo_<dof>_<side>`, with
+  `ctrlrange` [-1, 1] and `gear` = the DOF's `max_torque` (control 1 = full torque); the
+  human only has the pelvis residual actuators of the `.osim` (`tau_pelvis_*`). No
+  muscles: in a free simulation the human, with no controller, collapses, as an
+  unactuated OpenSim model would. MuJoCo's viewer starts the simulation running: pause
+  it (space) and load the keyframe to inspect the model at rest.
+* **Couplings**: each cuff, belt or binding is a body `<coupling>_bushing` (e.g.
+  `thigh_cuff_r_bushing`) whose 6 joints are the bushing deflection; their passive
+  force is the cuff load. `exo_builder.mujoco_backend.analysis.coupling_loads` turns
+  it into the same table as OpenSim (AP / axial / ML, in the cuff frame).
+* **Look**: the MJCF draws the bones as simple capsules (the `.vtp` meshes are not in
+  it; the web viewer shows them). Exo parts are visual only (no collisions).
+
+Your own human model: convert its `.osim` once, on a machine with OpenSim, and pass
+the skeleton to `build` / the viewer (the bundled model is already converted):
+
+```bash
+python -m exo_builder convert-human my_subject.osim -o models/mujoco/my_subject.skeleton.json
+python -m exo_builder build full_bilateral --backend mujoco --model models/mujoco/my_subject.skeleton.json -o my_subject_exo.xml
+python -m exo_builder.viewer --backend mujoco --model models/mujoco/my_subject.skeleton.json
+```
 
 ### Viewer
 
@@ -436,20 +516,16 @@ with muscles; needs OpenSim) or MuJoCo `.xml` (MJCF; needs `mujoco`, and OpenSim
 when the viewer runs on OpenSim, to convert the human). Both backends write the same
 file for the same config. The `mujoco` section of the Exo tab holds the MuJoCo
 settings (`timestep`, `integrator`, `bushing_body_mass`, `bushing_armature`,
-`weld_solref`, `weld_solimp`, see [MuJoCo backend](#mujoco-backend)); it is shown when
-an MJCF can be exported.
+`weld_solref`, `weld_solimp`, `foot_contact_solref`, `foot_contact_solimp`, see
+[MuJoCo backend](#mujoco-backend)); it is shown when an MJCF can be exported.
 
 ## MuJoCo backend
 
 The same configs build the same exo on the same human in MuJoCo (MJCF, Z up). The
 program generates the model and checks it against OpenSim; simulating it is up to
 you (load the `.xml` in your own MuJoCo code, start from the keyframe `default`).
-
-```bash
-pip install -e ".[mujoco]"
-python -m exo_builder build full_bilateral --backend mujoco -o subject_full_exo.xml
-python -m exo_builder forces subject_full_exo.xml data/walking/MOCAP-IK/walking1.mot -o walking1_cuffs.sto
-```
+Commands and what the `.xml` holds: [MuJoCo quick start](#mujoco-quick-start). From
+Python:
 
 ```python
 import exo_builder
@@ -564,7 +640,8 @@ own conda environment, then merged into the MJCF (bodies and frames already matc
 python -m pytest
 ```
 
-Includes OpenSim API contracts (undocumented behaviours the package relies on;
+The tests need OpenSim (most of them, and every MuJoCo test, compare with it); the
+MuJoCo tests are skipped when `mujoco` is not installed. Includes OpenSim API contracts (undocumented behaviours the package relies on;
 they pass on 4.5 and 4.6), building every preset with zero preload, physical
 responses (misalignment, nonlinear cuff, foot modes) and a dynamic test: with the
 human locked, the hanging exo settles and the total coupling force equals the exo

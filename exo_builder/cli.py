@@ -141,17 +141,31 @@ def main(argv=None):
                                                               "frames: 1 matches OpenSim best)")
 
     args = p.parse_args(argv)
-    if args.cmd == "presets":
-        for name in config.list_presets():
-            print(name)
-    elif args.cmd == "build":
-        _build(args)
-    elif args.cmd == "convert-human":
-        _convert(args)
-    elif args.cmd == "fit":
-        _fit(args)
-    elif args.cmd == "forces":
-        _forces(args)
+    try:
+        if args.cmd == "presets":
+            for name in config.list_presets():
+                print(name)
+        elif args.cmd == "build":
+            _build(args)
+        elif args.cmd == "convert-human":
+            _convert(args)
+        elif args.cmd == "fit":
+            _fit(args)
+        elif args.cmd == "forces":
+            _forces(args)
+    except ModuleNotFoundError as e:
+        if e.name not in MISSING_SIMULATOR:
+            raise
+        raise SystemExit(f"exo_builder {args.cmd}: {MISSING_SIMULATOR[e.name]}") from None
+
+
+# A clear message instead of a traceback when the simulator a command needs is not installed
+MISSING_SIMULATOR = {
+    "opensim": "this needs OpenSim, which is not installed (see README > Installation). With MuJoCo "
+               "only, use 'build CONFIG --backend mujoco -o OUT.xml' and 'forces OUT.xml MOTION.mot'.",
+    "mujoco": "this needs MuJoCo, which is not installed: pip install mujoco "
+              "(or pip install -e \".[mujoco]\" in the project folder).",
+}
 
 
 if __name__ == "__main__":
