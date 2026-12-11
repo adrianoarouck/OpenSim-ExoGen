@@ -7,8 +7,10 @@ interaction.py).
 
 Implementation notes (verified on OpenSim 4.5 and 4.6):
 * getRecordValues(state) gives 12 numbers: force and torque on the frame1 body,
-  then on the frame2 body, in ground; the torque is about the BODY ORIGIN, so it
-  is shifted to the coupling centre here. Stage Velocity is enough.
+  then on the frame2 body, in ground. For BushingForce (a Simbody force) the torque
+  is about the BODY ORIGIN, so it is shifted to the coupling centre here; for
+  ExpressionBasedBushingForce (TwoFrameLinker::convertInternalForceToForcesOnFrames)
+  it is already about the frame1 origin. Stage Velocity is enough.
   SmoothSphereHalfSpaceForce has the same layout (sphere first, then half-space).
 """
 import opensim as osim  # before numpy (see exo_builder/__init__.py)
@@ -82,6 +84,10 @@ def coupling_loads(model, state, names=None):
             rec = f.getRecordValues(state)
             F_i = np.array([rec.get(k + i) for i in range(3)])
             T_i = np.array([rec.get(k + i) for i in range(3, 6)])
+            if k == 0 and f.getConcreteClassName() == "ExpressionBasedBushingForce":
+                F_g += F_i
+                M_g += T_i  # already about the frame1 origin
+                continue
             if k == 0:
                 body = ref.findBaseFrame()
             else:

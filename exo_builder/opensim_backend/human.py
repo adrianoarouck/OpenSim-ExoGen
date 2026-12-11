@@ -2,10 +2,9 @@
 import opensim as osim  # before numpy (see exo_builder/__init__.py)
 import numpy as np
 
-from ..config import fill_side
 from ..geometry import unit
 from ..ir import ContactForceInfo, ContactSphereInfo, HumanSnapshot
-from ..landmarks import Landmarks, reference_size
+from ..landmarks import Landmarks, body_scale_factors, size_factors
 from .geometry import to_np, transform_np
 
 CONTACT_FORCE_PARAMS = ("stiffness", "dissipation", "static_friction", "dynamic_friction", "viscous_friction",
@@ -94,20 +93,16 @@ def scale_human(model, cfg):
     the feet stay at the same level. Returns {"reference", "size", "factors"}.
     """
     L = HumanLandmarks(model, cfg)
-    ref = reference_size(L, cfg)
-    want = cfg["human"].get("size") or {}
-    size = {k: float(want[k]) if want.get(k) is not None else ref[k] for k in ref}
-    s_h, s_w = size["height"] / ref["height"], size["hip_width"] / ref["hip_width"]
-    out = {"reference": ref, "size": size, "factors": {"height": s_h, "width": s_w}}
-    if abs(s_h - 1) < 1e-9 and abs(s_w - 1) < 1e-9 and abs(size["mass"] - ref["mass"]) < 1e-9:
+    out, changed = size_factors(L, cfg)
+    if not changed:
         return out
-    feet = {fill_side(cfg["human"]["bodies"][k], s) for k in ("foot", "toes") if cfg["human"]["bodies"].get(k)
-            for s in ("r", "l")}
+    size, s_h = out["size"], out["factors"]["height"]
+    factors = body_scale_factors(cfg, [b.getName() for b in model.getBodySet()], out["factors"])
     scales = osim.ScaleSet()
     for b in model.getBodySet():
         sc = osim.Scale()
         sc.setSegmentName(b.getName())
-        sc.setScaleFactors(osim.Vec3(s_h if b.getName() in feet else s_w, s_h, s_w))
+        sc.setScaleFactors(osim.Vec3(*factors[b.getName()]))
         sc.setApply(True)
         scales.cloneAndAppend(sc)
     state = model.initSystem()

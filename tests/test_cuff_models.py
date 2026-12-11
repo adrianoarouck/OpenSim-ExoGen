@@ -183,3 +183,21 @@ def test_yaml_reads_exponent_floats(tmp_path):
 def test_unknown_key_in_model_block():
     with pytest.raises(C.ConfigError, match="unknown keys"):
         C.load_config({"cuff_defaults": {"model": "contact", "contact": {"preload": 3}}})
+
+
+def test_nonlinear_without_cubic_reports_the_linear_loads(model_path):
+    """ExpressionBasedBushingForce reports its torque about the frame1 origin (not the body origin
+    like BushingForce): with k3 = 0 the nonlinear cuff must give exactly the linear cuff's loads."""
+    out = {}
+    for name in ("linear", "nonlinear"):
+        model, _ = build_exo(model_path, {"cuff_defaults": {"model": name}})
+        s = model.initSystem()
+        set_deg(model, s, hip_flexion_r=40, knee_angle_r=60, hip_flexion_l=-10, knee_angle_l=20)
+        cs = model.getCoordinateSet()
+        for c, v in (("exo_hip_flexion_r", 30), ("exo_knee_flexion_r", 50), ("exo_hip_adduction_r", 3)):
+            cs.get(c).setValue(s, float(np.radians(v)), False)
+        out[name] = coupling_loads(model, s)
+    for c, ref in out["linear"].items():
+        for k in ("F_ap", "F_axial", "F_ml", "M_ap", "M_axial", "M_ml"):
+            assert out["nonlinear"][c][k] == pytest.approx(ref[k], rel=1e-6, abs=1e-6), (c, k)
+    assert max(abs(v["M_ml"]) for v in out["linear"].values()) > 1.0  # the poses do load the cuffs

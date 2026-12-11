@@ -29,22 +29,32 @@ CASES = {**{p: p for p in C.list_presets()},
                             "pelvis_unit": {"attach": {"model": "weld"}}, "segments": {"foot": {"mode": "weld"}}},
          "scaled": {"human": {"size": {"height": 1.87, "hip_width": 0.387, "mass": 110.7}}}}
 
-# Runs in a fresh interpreter where "import opensim" fails; the package __init__ (which
-# imports opensim on purpose) is skipped by registering an empty package module.
+# Runs in a fresh interpreter where "import opensim" fails: the package itself, the pure
+# modules and (if mujoco is installed) the MuJoCo backend must import; the OpenSim entry
+# points must fail with a clear message.
 NO_OPENSIM = """
-import importlib, pickle, sys, types
+import importlib, importlib.util, pickle, sys
 sys.modules["opensim"] = None
-pkg = types.ModuleType("exo_builder")
-pkg.__path__ = [{pkg!r}]
-sys.modules["exo_builder"] = pkg
+sys.path.insert(0, {root!r})
+import exo_builder
 for name in {modules!r}:
     importlib.import_module("exo_builder." + name)
+if importlib.util.find_spec("mujoco") is not None:
+    for name in ("builder", "emitter", "human", "analysis"):
+        importlib.import_module("exo_builder.mujoco_backend." + name)
+try:
+    exo_builder.build_exo
+except ImportError as e:
+    assert "MuJoCo backend" in str(e), e
+else:
+    raise AssertionError("build_exo without opensim should raise ImportError")
+assert not any(m == "opensim" or m.startswith("opensim.") for m, v in sys.modules.items() if v is not None)
 """
 
 
 def _run_without_opensim(code, tmp_path):
     script = tmp_path / "no_opensim.py"
-    script.write_text(NO_OPENSIM.format(pkg=str(PKG), modules=PURE) + code)
+    script.write_text(NO_OPENSIM.format(root=str(PKG.parent), modules=PURE) + code)
     r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, cwd=tmp_path)
     assert r.returncode == 0, r.stderr
 

@@ -1,4 +1,4 @@
-"""exo_builder: configurable exoskeleton generator for OpenSim human models.
+"""exo_builder: configurable exoskeleton generator for human models (OpenSim .osim and MuJoCo MJCF).
 
     import exo_builder                  # FIRST import of the script (sets up opensim, see below)
     import opensim as osim
@@ -23,22 +23,47 @@ import os
 import sys
 import warnings
 
-if sys.platform.startswith("win"):
-    if "opensim" in sys.modules and "MKL_THREADING_LAYER" not in os.environ:
-        warnings.warn("opensim was imported before exo_builder: Moco solves in this process may fail "
-                      "with \"Plugin 'ipopt' is not found\" (WIN32 error 182). Make 'import exo_builder' "
-                      "the first import of the script.", RuntimeWarning, stacklevel=2)
-    os.environ.setdefault("MKL_THREADING_LAYER", "SEQUENTIAL")
-if "numpy" in sys.modules and "opensim" not in sys.modules:
-    warnings.warn("numpy was imported before opensim: with OpenSim 4.6 on Windows this can crash "
-                  "assemble()/setValue() (BLAS/LAPACK DLL clash). Make 'import exo_builder' (or "
-                  "'import opensim') the first import of the script.", RuntimeWarning, stacklevel=2)
-import opensim  # noqa: E402,F401  (must come before numpy)
+try:
+    import importlib.util
+    _HAS_OPENSIM = importlib.util.find_spec("opensim") is not None
+except (ImportError, ValueError):
+    _HAS_OPENSIM = False
 
-if sys.platform.startswith("win"):
-    os.environ.setdefault("CASADIPATH", os.path.dirname(opensim.__file__))
+if _HAS_OPENSIM:
+    if sys.platform.startswith("win"):
+        if "opensim" in sys.modules and "MKL_THREADING_LAYER" not in os.environ:
+            warnings.warn("opensim was imported before exo_builder: Moco solves in this process may fail "
+                          "with \"Plugin 'ipopt' is not found\" (WIN32 error 182). Make 'import exo_builder' "
+                          "the first import of the script.", RuntimeWarning, stacklevel=2)
+        os.environ.setdefault("MKL_THREADING_LAYER", "SEQUENTIAL")
+    if "numpy" in sys.modules and "opensim" not in sys.modules:
+        warnings.warn("numpy was imported before opensim: with OpenSim 4.6 on Windows this can crash "
+                      "assemble()/setValue() (BLAS/LAPACK DLL clash). Make 'import exo_builder' (or "
+                      "'import opensim') the first import of the script.", RuntimeWarning, stacklevel=2)
+    import opensim  # noqa: E402,F401  (must come before numpy)
 
-from .builder import ExoBuilder, build_exo  # noqa: E402
+    if sys.platform.startswith("win"):
+        os.environ.setdefault("CASADIPATH", os.path.dirname(opensim.__file__))
+
 from .config import ConfigError, list_presets, load_config, save_config  # noqa: E402
 
-__all__ = ["ExoBuilder", "build_exo", "load_config", "save_config", "list_presets", "ConfigError"]
+_OPENSIM_API = ("ExoBuilder", "build_exo")
+
+
+def __getattr__(name):
+    """OpenSim entry points, imported on first use so that ``import exo_builder`` (and the MuJoCo
+    backend, exo_builder.mujoco_backend) work without OpenSim installed."""
+    if name in _OPENSIM_API:
+        if not _HAS_OPENSIM:
+            raise ImportError(f"exo_builder.{name} needs OpenSim (conda install -c opensim-org opensim, or "
+                              "pip install opensim). Without it, use the MuJoCo backend: "
+                              "exo_builder.mujoco_backend.build_mjcf")
+        from . import builder
+        return getattr(builder, name)
+    if name == "build_mjcf":
+        from .mujoco_backend.builder import build_mjcf
+        return build_mjcf
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = ["ExoBuilder", "build_exo", "build_mjcf", "load_config", "save_config", "list_presets", "ConfigError"]

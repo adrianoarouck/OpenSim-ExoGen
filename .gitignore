@@ -19,3 +19,6 @@ delete_this_to_stop_optimization_*.txt
 
 # Editor
 .vscode/
+
+# MuJoCo
+MUJOCO_LOG.TXT

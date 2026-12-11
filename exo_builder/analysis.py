@@ -55,3 +55,14 @@ def plot_loads(time, loads, path=None, components=("F_ap", "F_ml", "F_axial", "M
         fig.savefig(path, dpi=130)
         plt.close(fig)
     return fig
+
+
+def write_sto(time, loads, path, name="coupling_loads"):
+    """Loads dict -> OpenSim .sto text file (columns '<coupling>/<component>'), without OpenSim."""
+    labels = [f"{n}/{k}" for n in loads for k in LOAD_KEYS]
+    mat = np.column_stack([time] + [loads[n][k] for n in loads for k in LOAD_KEYS])
+    with open(path, "w") as fh:
+        fh.write(f"{name}\nversion=1\nnRows={mat.shape[0]}\nnColumns={mat.shape[1]}\ninDegrees=no\nendheader\n")
+        fh.write("\t".join(["time"] + labels) + "\n")
+        for row in mat:
+            fh.write("\t".join(f"{v:.10g}" for v in row) + "\n")

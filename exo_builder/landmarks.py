@@ -13,7 +13,7 @@ model faces +X.
 """
 import numpy as np
 
-from .config import side_view
+from .config import fill_side, side_view
 from .geometry import unit
 from .markers import MarkerConventions
 
@@ -150,3 +150,25 @@ def reference_size(L, cfg):
         sum(L.limb_radius(views[s], s, "thigh", 0.0) for s in views)
     mass = sum(L.body_mass.values())
     return {"height": float(hip_height / HIP_HEIGHT_RATIO), "hip_width": float(hip_width), "mass": float(mass)}
+
+
+def size_factors(L, cfg):
+    """Scale factors that take the model to ``cfg['human']['size']`` (height, hip_width,
+    mass; None = keep). Returns ({"reference", "size", "factors"}, changed)."""
+    ref = reference_size(L, cfg)
+    want = cfg["human"].get("size") or {}
+    size = {k: float(want[k]) if want.get(k) is not None else ref[k] for k in ref}
+    s_h, s_w = size["height"] / ref["height"], size["hip_width"] / ref["hip_width"]
+    out = {"reference": ref, "size": size, "factors": {"height": s_h, "width": s_w}}
+    changed = not (abs(s_h - 1) < 1e-9 and abs(s_w - 1) < 1e-9 and abs(size["mass"] - ref["mass"]) < 1e-9)
+    return out, changed
+
+
+def body_scale_factors(cfg, body_names, factors):
+    """Per-body (x, y, z) scale factors: height along Y (along the segments in
+    Rajagopal-type models), hip width along X and Z (girth); the feet use the height
+    factor for their length (X) too."""
+    s_h, s_w = factors["height"], factors["width"]
+    feet = {fill_side(cfg["human"]["bodies"][k], s) for k in ("foot", "toes") if cfg["human"]["bodies"].get(k)
+            for s in ("r", "l")}
+    return {b: (s_h if b in feet else s_w, s_h, s_w) for b in body_names}
